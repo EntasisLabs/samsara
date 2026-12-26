@@ -1,0 +1,26 @@
+#!/bin/bash
+# End-to-end, no database edits, isolated state and unit names.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CI_STATE=$(mktemp -d "$PWD/target/faults.XXXXXX")
+echo "$CI_STATE"
+prefix=fault-$$
+trap 'systemctl --user stop "rust-ci-$prefix-*.service" 2>/dev/null || :' EXIT
+work(){ ./ci work "$prefix-$1"; }
+await_pid(){ for i in {1..100}; do if [[ -s $CI_STATE/$1/pid ]]; then cat "$CI_STATE/$1/pid";return;fi;sleep .1;done;return 1; }
+check(){ local out;out=$(./ci inspect "$1"); echo "$1 ${out:0:70}"; [[ $out == "Some($2)"* ]]; }
+if ./ci submit unknown 2>/dev/null; then exit 1;fi
+for kind in fail timeout;do id=$(./ci submit "$kind");work "$kind";check "$id" DeadLetter;done
+grep -q '"state":"timed_out"' "$CI_STATE/$id-1/result.json"
+id=$(./ci submit probe);work cancel & p=$!; child=$(await_pid "$id-1");./ci cancel "$id";wait "$p";check "$id" Canceled;test ! -e /proc/"$child"
+./ci submit pass >"$CI_STATE/a" & a=$!; ./ci submit pass >"$CI_STATE/b" & b=$!; wait "$a";wait "$b";a=$(cat "$CI_STATE/a");b=$(cat "$CI_STATE/b");test "$a" != "$b";work one & p=$!;work two;wait "$p";check "$a" Succeeded;check "$b" Succeeded
+for signal in STOP KILL;do
+ id=$(./ci submit probe);work old & p=$!;child=$(await_pid "$id-1")
+ systemctl --user kill --kill-whom=main -s "$signal" "rust-ci-$prefix-old.service"
+ if [[ $signal == KILL ]];then wait "$p" || :;test ! -e /proc/"$child";fi
+ (for i in {1..40};do work new; if [[ -e $CI_STATE/$id-2/pid ]];then exit 0;fi;sleep 2;done;exit 1) & q=$!
+ for i in {1..90};do [[ -s $CI_STATE/$id-2/pid ]] && break;sleep 1;done
+ await_pid "$id-2" >/dev/null
+ if [[ $signal == STOP ]];then systemctl --user kill --kill-whom=main -s CONT "rust-ci-$prefix-old.service";wait "$p" || :;test ! -e /proc/"$child";check "$id" Running;fi
+ wait "$q";check "$id" Succeeded;./ci inspect "$id" | grep -Fq "$prefix-new";echo "$signal takeover OK"
+done

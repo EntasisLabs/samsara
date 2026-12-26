@@ -1,0 +1,1 @@
+query ci on Any { core.echo(message: "ci") }

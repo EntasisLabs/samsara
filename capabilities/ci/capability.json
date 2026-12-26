@@ -1,0 +1,11 @@
+{
+  "$schema": "grapheme.capability/v1",
+  "id": "ci",
+  "version": "0.1.0",
+  "grapheme_version": ">=0.15.0",
+  "runtime": {"kind":"gr", "entry_gr":"entry.gr"},
+  "cli": {"command":"ci", "summary":"Bootstrap Rust CI", "entry":"ci"},
+  "compiler": {"syntax_source":"syntax.gr", "modules":[]},
+  "grants": {"requires":[]},
+  "templates": [{"id":"rustci", "summary":"Rust workspace checks", "dir":"templates/rustci"}]
+}

@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Fail closed: verify the Stasis winner, source, commands, and local evidence."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[1]
+state = Path(os.environ.get('CI_STATE', root / '.ci')).resolve()
+job, = sys.argv[1:]
+if not re.fullmatch(r'job-[0-9]+', job):
+    sys.exit('expected job-N')
+raw = subprocess.check_output([root / 'ci', 'result', job], text=True).strip()
+result = json.loads(raw)
+
+def require(ok, reason):
+    if not ok:
+        sys.exit(reason)
+
+require(result['run_id'] == job and result['state'] == 'success', 'wrong winner')
+require(result['workflow']['id'] == 'stasis', 'not native CI')
+run, = result['jobs']
+attempt = run['attempt']
+folder = state / f"{job}-{attempt['native_attempt']}"
+require((folder / 'result.json').read_text() == raw, 'local receipt differs')
+require(json.loads((folder / 'started.json').read_text()) == attempt, 'identity mismatch')
+subprocess.run([root / 'target/debug/rust-ci-engine', 'inspect', folder / 'request.json', folder / 'result.json'], stdout=subprocess.DEVNULL, check=True)
+revision = result['source']['revision']
+repo = Path.home() / 'entasis-labs/stasis'
+workflow = subprocess.check_output(['git', '-C', repo, 'show', revision + ':.github/workflows/native.yml'], text=True)
+expected = (root / 'linux/native.txt').read_text().splitlines()
+require(re.findall(r'^ +run: (.*)$', workflow.split('  dst-nightly:')[0], re.M) == expected, 'workflow mismatch')
+commands = result['workflow']['jobs'][0]['steps']
+require([s['argv'] for s in commands] == [s.split() for s in expected], 'command mismatch')
+for spec, step in zip(commands, run['steps'], strict=True):
+    require(step['state'] == 'success' and step['exit_code'] == 0, 'failed step')
+    log, = step['logs']
+    path = folder / (spec['id'] + '.log')
+    data = path.read_bytes()
+    require(not log['truncated'] and len(data) == log['bytes'] and hashlib.sha256(data).hexdigest() == log['sha256'], 'log mismatch')
+    counts = [int(x) for x in re.findall(rb'^test result: ok\. (\d+) passed;', data, re.M)]
+    if spec['argv'][1] == 'test':
+        require(sum(counts) > 0, 'no tests ran')
+    print(spec['id'], len(data), 'bytes,', sum(counts), 'tests passed')
+print(revision, attempt)

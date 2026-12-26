@@ -1,0 +1,180 @@
+{
+  "attempts": [
+    {
+      "attempt_id": "job-1:execution:2",
+      "attempt_number": 1,
+      "duration_ms": null,
+      "error_message": "lease expired; recovered as retryable failure",
+      "execution_id": null,
+      "finished_at": "2026-12-26T13:26:01.823735Z",
+      "guardrail_code": null,
+      "job_id": "job-1",
+      "outcome": "RetryableFailure",
+      "policy_reason": null,
+      "started_at": "2026-12-26T13:25:29.546174Z",
+      "worker_id": "g64225-old"
+    },
+    {
+      "attempt_id": "job-1:execution:3",
+      "attempt_number": 2,
+      "duration_ms": null,
+      "error_message": null,
+      "execution_id": "job-1",
+      "finished_at": "2026-12-26T13:26:07.877241Z",
+      "guardrail_code": null,
+      "job_id": "job-1",
+      "outcome": "Succeeded",
+      "policy_reason": null,
+      "started_at": "2026-12-26T13:25:29.546174Z",
+      "worker_id": "g64225-new15"
+    }
+  ],
+  "epoch": 3,
+  "error": "lease expired; recovered as retryable failure",
+  "id": "job-1",
+  "progress": {
+    "history": [
+      {
+        "attempt": {
+          "id": "gate",
+          "number": 1
+        },
+        "native_attempt": 1,
+        "state": "Succeeded",
+        "steps": [
+          {
+            "check": "fmt",
+            "elapsed_ms": 202,
+            "exit": 0,
+            "log": "redacted.log"
+          },
+          {
+            "check": "clippy",
+            "elapsed_ms": 405,
+            "exit": 0,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-old"
+      },
+      {
+        "attempt": {
+          "id": "slow",
+          "number": 1
+        },
+        "native_attempt": 1,
+        "state": "Interrupted",
+        "steps": [
+          {
+            "check": "test",
+            "elapsed_ms": 0,
+            "exit": null,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-old"
+      },
+      {
+        "attempt": {
+          "id": "slow",
+          "number": 2
+        },
+        "native_attempt": 2,
+        "state": "Succeeded",
+        "steps": [
+          {
+            "check": "test",
+            "elapsed_ms": 5467,
+            "exit": 0,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-new15"
+      },
+      {
+        "attempt": {
+          "id": "audit",
+          "number": 1
+        },
+        "native_attempt": 2,
+        "state": "Succeeded",
+        "steps": [
+          {
+            "check": "fmt",
+            "elapsed_ms": 202,
+            "exit": 0,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-new15"
+      }
+    ],
+    "skipped": [
+      "diagnose"
+    ],
+    "snapshot": {
+      "cancelled": false,
+      "jobs": {
+        "audit": {
+          "Finished": [
+            1,
+            "Succeeded"
+          ]
+        },
+        "gate": {
+          "Finished": [
+            1,
+            "Succeeded"
+          ]
+        },
+        "slow": {
+          "Finished": [
+            2,
+            "Succeeded"
+          ]
+        }
+      }
+    }
+  },
+  "state": "Succeeded",
+  "submission": {
+    "commit": "4b9a73f249c538dea20ffbdafbac6779050636cb",
+    "conditions": {
+      "audit": "always",
+      "diagnose": "failure"
+    },
+    "limit": 2,
+    "plan": {
+      "jobs": [
+        {
+          "id": "gate",
+          "max_attempts": 1,
+          "needs": []
+        },
+        {
+          "id": "slow",
+          "max_attempts": 2,
+          "needs": [
+            "gate"
+          ]
+        },
+        {
+          "id": "audit",
+          "max_attempts": 1,
+          "needs": [
+            "slow"
+          ]
+        },
+        {
+          "id": "diagnose",
+          "max_attempts": 1,
+          "needs": [
+            "slow"
+          ]
+        }
+      ]
+    },
+    "repo": "third"
+  },
+  "worker": null
+}

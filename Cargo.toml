@@ -1,0 +1,27 @@
+[workspace]
+members = ["."]
+resolver = "2"
+
+[package]
+name = "rust-ci-engine"
+description = "Samsara: durable CI for trusted Rust repositories"
+repository = "https://github.com/EntasisLabs/samsara"
+license = "Apache-2.0"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+default-run = "rust-ci-engine"
+
+[dependencies]
+grapheme-compiler = {git="https://github.com/EntasisLabs/grapheme.git", rev="891d6b6d3897b6beec4bf43bdea3e052ee18cb20", default-features=false}
+grapheme-artifact = {git="https://github.com/EntasisLabs/grapheme.git", rev="891d6b6d3897b6beec4bf43bdea3e052ee18cb20"}
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+stasis-rs = {version="=0.19.0", default-features=false, features=["sqlite"]}
+tokio = {version="1", features=["macros","rt-multi-thread","time"]}
+anyhow="1"
+sha2="0.10"
+rustix = { version = "1", features = ["fs", "process"] }
+[profile.dev]
+debug=0

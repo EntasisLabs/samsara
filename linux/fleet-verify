@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Local subprocess demo and fault checks. Never invokes SSH or systemd."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess as sp
+import tempfile
+import time
+
+assert __debug__
+os.environ['CARGO_NET_OFFLINE'] = 'true'
+os.environ.setdefault('TMPDIR', '/tmp')
+engine = Path(__file__).resolve().parents[1]
+base = Path(tempfile.mkdtemp(prefix='fleet-')).resolve()
+print('fleet state:', base, flush=True)
+args = ['--offline', '--locked', '--bin', 'native', '--message-format=json']
+
+
+def build(cmd):
+    output = sp.check_output(['cargo', cmd, *args, *(['--no-run'] if cmd == 'test' else [])], cwd=engine)
+    return next(doc['executable'] for doc in map(json.loads, output.splitlines())
+                if doc.get('executable') and doc['target']['name'] == 'native')
+
+
+native, harness = build('build'), build('test')
+repo = base / 'repo'
+repo.mkdir()
+
+
+def git(*args):
+    return sp.check_output(['git', *args], cwd=repo, text=True).strip()
+
+
+git('init', '-q')
+(repo / 'Cargo.toml').write_text('[package]\nname="fixture"\nversion="0.1.0"\nedition="2021"\n')
+(repo / 'src').mkdir()
+(repo / 'src/lib.rs').write_text('''#[test]
+fn pinned() {
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+}
+''')
+sp.check_call(['cargo', 'generate-lockfile', '--offline'], cwd=repo)
+(repo / 'ci.gr').write_text('''pipeline Rust {
+ job "left" { max_attempts 2 check test }
+ job "right" { max_attempts 2 check test }
+ job "join" { needs "left" needs "right" check fmt check clippy }
+}''')
+git('add', '.')
+git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'fixture')
+oid = git('rev-parse', 'HEAD')
+for slot in [base, base / 'alpha', base / 'beta']:
+    if slot != base:
+        shutil.copytree(repo, slot / 'repo')
+    approval = dict(id='fixture', commit=oid, workflow='ci.gr', root=str(slot / 'repo'),
+                    checks=['fmt', 'clippy', 'test'])
+    (slot / 'registry.json').write_text(json.dumps([approval]))
+
+
+def cli(*args):
+    return sp.check_output([native, *args], cwd=base, text=True).strip()
+
+
+def live(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def exercise(nodes, fault=None):
+    seen = set(base.glob('*/slot-*/pid'))
+    run = cli('graph-submit', 'fixture', oid, '2')
+    start = time.monotonic()
+    proc = sp.Popen([harness, '--exact', 'graph::fleet::fixture_coordinator', '--ignored', '--nocapture'],
+                    cwd=base, env=dict(os.environ, FLEET_NODES=nodes), stdout=sp.DEVNULL)
+    if ',' in nodes and fault != 'revoke':
+        for _ in range(300):
+            pids = {f.parents[1].name: int(f.read_text()) for f in set(base.glob('*/slot-*/pid')) - seen
+                    if f.stat().st_size}
+            if len(pids) == 2 and all(map(live, pids.values())):
+                break
+            assert proc.poll() is None, cli('graph-status', run)[:1200]
+            time.sleep(.05)
+        else:
+            raise AssertionError('no overlapping Cargo processes')
+        agents = {n: int((base / n / 'agent.pid').read_text()) for n in pids}
+        assert len(set(agents.values())) == 2 and all(map(live, agents.values()))
+        print('agents', agents, 'cargo', pids, flush=True)
+        if fault == 'kill':
+            os.kill(agents['alpha'], signal.SIGKILL)
+            # Emulate systemd KillMode=control-group on this non-systemd fixture.
+            try:
+                os.killpg(pids['alpha'], signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if fault == 'cancel':
+            cli('graph-cancel', run)
+        if fault == 'takeover':
+            before = json.loads(cli('graph-status', run))
+            proc.send_signal(signal.SIGSTOP)
+            try:
+                for _ in range(45):
+                    time.sleep(2)
+                    sp.run(proc.args, cwd=base, env=dict(os.environ, FLEET_NODES=nodes),
+                           stdout=sp.DEVNULL, check=True, timeout=30)
+                    after = json.loads(cli('graph-status', run))
+                    if after['epoch'] != before['epoch']:
+                        break
+            finally:
+                proc.send_signal(signal.SIGCONT)
+            assert after['epoch'] > before['epoch'] and after['state'] == 'Succeeded'
+            assert not any(map(live, pids.values()))
+    assert proc.wait(timeout=40) == 0
+    elapsed = time.monotonic() - start
+    doc = json.loads(cli('graph-status', run))
+    history = doc['progress']['history']
+    print(nodes, fault or 'benchmark', round(elapsed, 3), 's', doc['state'], run,
+          [(r['worker'], r['attempt']['id'], r['attempt']['number'], r['state']) for r in history], flush=True)
+    if fault == 'cancel':
+        assert doc['state'] == 'Canceled' and len(history) == 2
+        assert all(r['state'] == 'Cancelled' for r in history)
+        assert not any(map(live, pids.values()))
+    else:
+        assert doc['state'] == 'Succeeded', str(doc)[:1500]
+        assert [s['check'] for s in history[-1]['steps']] == ['fmt', 'clippy']
+        for r in history:
+            for step in r['steps']:
+                args = run, r['attempt']['id'], str(r['attempt']['number']), step['check']
+                path = Path(step['log'])
+                expected = path.read_bytes()
+                assert len(expected) <= 1 << 20
+                path.write_bytes(b'not authoritative')
+                try:
+                    log = sp.check_output([native, 'graph-log', *args], cwd=base)
+                    result = sp.check_output([native, 'graph-result', *args], cwd=base)
+                finally:
+                    path.write_bytes(expected)
+                assert log == expected
+                for data, ref in [(log, step['log_ref']), (result, step['result_ref'])]:
+                    assert len(data) == ref['bytes'] and hashlib.sha256(data).hexdigest() == ref['sha256']
+                obj = json.loads(result)
+                assert obj['run'] == run and obj['attempt'] == r['attempt']
+                assert obj['native_attempt'] == r['native_attempt'] and obj['check'] == step['check']
+                assert obj['state'] == 'Succeeded' and obj['log_ref'] == step['log_ref']
+                assert step['cache'] in ('miss', 'hit')
+                if nodes == 'alpha' or r['attempt']['id'] == 'left' and not fault:
+                    assert step['cache'] == ('miss' if nodes == 'alpha' else 'hit')
+        if fault == 'takeover':
+            assert doc['progress'] == after['progress'] and doc['submission'] == before['submission']
+            assert [r['state'] for r in history] == ['Interrupted'] * 2 + ['Succeeded'] * 3
+        elif fault in ('kill', 'revoke'):
+            assert history[0]['state'] == 'Disconnected'
+            assert history[2]['worker'] == 'beta' and history[2]['attempt']['number'] == 2
+            assert history[2]['attempt']['id'] == history[0]['attempt']['id']
+        else:
+            assert len(history) == 3
+    return elapsed
+
+
+serial = exercise('alpha')
+parallel = exercise('alpha,beta')
+print('wall-time ratio:', round(serial / parallel, 2), flush=True)
+exercise('alpha,beta', 'kill')
+exercise('alpha,beta', 'cancel')
+exercise('alpha,beta', 'takeover')
+(base / 'alpha/registry.json').write_text('[]')
+prior = set((base / 'alpha').glob('slot-*'))
+exercise('alpha,beta', 'revoke')
+assert set((base / 'alpha').glob('slot-*')) == prior
+assert not list(base.glob('*/jobs.db'))

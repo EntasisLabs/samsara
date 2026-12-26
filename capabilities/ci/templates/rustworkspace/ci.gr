@@ -1,0 +1,14 @@
+pipeline Rust {
+    job "format" {
+        check fmt
+    }
+    job "lint" {
+        check clippy
+    }
+    job "tests" {
+        needs "format"
+        needs "lint"
+        when always
+        check test
+    }
+}

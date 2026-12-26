@@ -1,0 +1,8 @@
+pipeline Stasis {
+    job "native" {
+        check lint_core
+        check lint_sim
+        check test_core
+        check test_sim
+    }
+}

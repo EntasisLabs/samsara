@@ -1,0 +1,30 @@
+#!/bin/bash
+# Exercise the local capability mount without installing anything globally.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+mkdir -p target
+scratch=$(mktemp -d "$root/target/ci-template.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+python3 - "$root" <<'PY'
+import json,sys
+with open('grapheme.toml','w') as f:
+    print('[project]\nname="example"\n[capabilities.ci]\nallow=[]',file=f)
+    print('source =',json.dumps(sys.argv[1]+'/capabilities/ci'),file=f)
+PY
+grapheme ci init example --template rustci
+cmp example/ci.gr "$root/capabilities/ci/templates/rustci/ci.gr"
+"$root/ci" plan engine example/ci.gr > engine.json
+"$root/ci" plan stasis "$root/workflows/stasis.gr" > long.json
+"$root/ci" plan stasis "$root/workflows/short.gr" > short.json
+python3 - <<'PY'
+import json
+from pathlib import Path
+engine,long,short=[json.loads(Path(f+'.json').read_text()) for f in ('engine','long','short')]
+if not all(p['ir']['$ir']=='grapheme-ext/1' for p in (engine,long,short)):
+    raise SystemExit('wrong IR version')
+if long['commands']!=short['commands'] or len(long['commands'])!=4 or len(engine['commands'])!=2:
+    raise SystemExit('wrong expansion')
+print('CI template and Stasis parity OK')
+PY

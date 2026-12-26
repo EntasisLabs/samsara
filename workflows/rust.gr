@@ -1,0 +1,3 @@
+rustci Rust {
+    suite rust
+}

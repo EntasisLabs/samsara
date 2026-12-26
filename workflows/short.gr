@@ -1,0 +1,3 @@
+rustci Stasis {
+    suite stasis
+}

@@ -1,0 +1,89 @@
+{
+  "attempts": [],
+  "epoch": 2,
+  "error": "job cancelled",
+  "id": "job-2",
+  "progress": {
+    "history": [
+      {
+        "attempt": {
+          "id": "peer",
+          "number": 1
+        },
+        "native_attempt": 1,
+        "state": "Cancelled",
+        "steps": [
+          {
+            "check": "test",
+            "elapsed_ms": 0,
+            "exit": null,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-cancel"
+      },
+      {
+        "attempt": {
+          "id": "slow",
+          "number": 1
+        },
+        "native_attempt": 1,
+        "state": "Cancelled",
+        "steps": [
+          {
+            "check": "test",
+            "elapsed_ms": 0,
+            "exit": null,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-cancel"
+      }
+    ],
+    "skipped": [],
+    "snapshot": {
+      "cancelled": true,
+      "jobs": {
+        "peer": {
+          "Finished": [
+            1,
+            "Cancelled"
+          ]
+        },
+        "slow": {
+          "Finished": [
+            1,
+            "Cancelled"
+          ]
+        }
+      }
+    }
+  },
+  "state": "Canceled",
+  "submission": {
+    "commit": "a0b9d39e4c1abb4194599ceac6a1a0e39803d9d1",
+    "conditions": {},
+    "limit": 2,
+    "plan": {
+      "jobs": [
+        {
+          "id": "slow",
+          "max_attempts": 1,
+          "needs": []
+        },
+        {
+          "id": "peer",
+          "max_attempts": 1,
+          "needs": []
+        },
+        {
+          "id": "waiting",
+          "max_attempts": 1,
+          "needs": []
+        }
+      ]
+    },
+    "repo": "third"
+  },
+  "worker": null
+}

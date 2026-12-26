@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Real Git, Grapheme, SQLite and Cargo; retain state for inspection."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+assert __debug__, 'assertions required'
+engine = Path(__file__).resolve().parents[1]
+ci = engine / 'ci'
+base = Path(tempfile.mkdtemp(prefix='graph-')).resolve()
+repo = base / 'third'
+repo.mkdir()
+state = base / 'state'
+state.mkdir()
+os.environ['CI_STATE'] = str(state)
+print('CI_STATE=' + str(state), flush=True)
+local = sys.argv[1:] == ['--local']
+assert local or not sys.argv[1:]
+if local:
+    harness = Path(os.environ['GRAPH_HARNESS']).resolve(strict=True)
+
+
+def git(*args):
+    return sp.check_output(['git', *args], cwd=repo, text=True).strip()
+
+
+def submit():
+    return sp.check_output([ci, 'graph-submit', 'third', approval['commit'], '2'], text=True).strip()
+
+
+def status(op='graph-status'):
+    return json.loads(sp.check_output([ci, op, run]))
+
+
+def read_step(op, job, attempt, check, refused=False):
+    proc = sp.run([ci, op, run, job, str(attempt), check], capture_output=True)
+    if refused:
+        assert proc.returncode and not proc.stdout
+        return
+    assert not proc.returncode, proc.stderr
+    return proc.stdout
+
+
+def evidence(record, step):
+    args = record['attempt']['id'], record['attempt']['number'], step['check']
+    log = read_step('graph-log', *args)
+    result = read_step('graph-result', *args)
+    for data, ref in [(log, step['log_ref']), (result, step['result_ref'])]:
+        assert len(data) == ref['bytes']
+        assert hashlib.sha256(data).hexdigest() == ref['sha256']
+    obj = json.loads(result)
+    assert obj['run'] == run and obj['attempt'] == record['attempt']
+    assert obj['native_attempt'] == record['native_attempt'] and obj['exit'] == step['exit']
+    assert obj['log_ref'] == step['log_ref'] and obj['state'] == record['state']
+    return log
+
+
+def work(name):
+    name = f'g{os.getpid()}-{name}'
+    if local:
+        return sp.Popen([harness, '--exact', 'graph::fixture_worker', '--ignored'], cwd=state,
+                        env=dict(os.environ, GRAPH_TEST_WORKER=name), stdout=sp.DEVNULL)
+    return sp.Popen([ci, 'graph-work', name], stdout=sp.DEVNULL)
+
+
+def send(proc, sig):
+    if local:
+        proc.send_signal(sig)
+    else:
+        sp.check_call(['systemctl', '--user', 'kill', '--kill-whom=main', '-s', sig.name,
+                       f'rust-ci-{proc.args[-1]}.service'])
+
+
+def history(doc):
+    return doc['progress']['history']
+
+
+def records(doc, name):
+    return [r for r in history(doc) if r['attempt']['id'] == name]
+
+
+def running(count=1):
+    for _ in range(100):
+        doc = status()
+        live = [r for r in history(doc) if r['state'] == 'Running' and r['steps']]
+        if len(live) == count and any(r['attempt']['id'] == 'slow' for r in live):
+            return doc
+        if doc['error']:
+            break
+        time.sleep(.1)
+    raise AssertionError(str(doc)[:900])
+
+
+def pin(workflow):
+    (repo / 'ci.gr').write_text(workflow)
+    git('add', '.')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'fixture')
+    approval['commit'] = git('rev-parse', 'HEAD')
+    approve(['fmt', 'clippy', 'test'])
+
+
+def approve(checks):
+    approval['checks'] = checks
+    (state / 'registry.json').write_text(json.dumps([approval]))
+
+
+git('init', '-q')
+approval = dict(id='third', root=str(repo), workflow='ci.gr')
+(repo / 'Cargo.toml').write_text('[package]\nname="third"\nversion="0.1.0"\nedition="2021"\n')
+(repo / 'src').mkdir()
+lib = repo / 'src/lib.rs'
+lib.write_text('''#[test]
+fn pinned() {
+    std::thread::sleep(std::time::Duration::from_secs(5));
+}
+''')
+sp.check_call(['cargo', 'generate-lockfile', '--offline'], cwd=repo)
+(repo / '.gitattributes').write_text('src/lib.rs export-ignore\n')
+pin('''pipeline Rust {
+ job "gate" { check fmt check clippy }
+ job "slow" { needs "gate" max_attempts 2 check test }
+ job "audit" { needs "slow" when always check fmt }
+ job "diagnose" { needs "slow" when failure check fmt }
+}''')
+for checks in [['fmt', 'test'], ['fmt', 'clippy']]:
+    approve(checks)
+    try:
+        submit()
+    except sp.CalledProcessError:
+        continue
+    raise AssertionError('unauthorized check')
+approve(['fmt', 'clippy', 'test'])
+git('update-index', '--assume-unchanged', 'src/lib.rs')
+original = lib.read_text()
+lib.write_text(original.replace('5', '9'))
+try:
+    submit()
+except sp.CalledProcessError:
+    pass
+else:
+    raise AssertionError('dirty source')
+lib.write_text(original)
+git('update-index', '--no-assume-unchanged', 'src/lib.rs')
+run = submit()
+old = work('old')
+before = running()
+print('paused', run, before['epoch'], flush=True)
+send(old, signal.SIGSTOP)
+try:
+    for i in range(45):
+        replacement = work(f'new{i}')
+        assert replacement.wait(timeout=35) == 0
+        after = status()
+        if after['epoch'] != before['epoch'] or after['error']:
+            break
+        time.sleep(2)
+finally:
+    send(old, signal.SIGCONT)
+    old.wait(timeout=20)
+final = status()
+print('takeover', final['state'], final['epoch'], final['error'], flush=True)
+assert after['progress'] == final['progress']
+assert before['submission'] == final['submission'] and final['submission']['commit'] == approval['commit']
+assert records(before, 'gate') == records(final, 'gate') and len(records(final, 'gate')) == 1
+assert [r['state'] for r in records(final, 'slow')] == ['Interrupted', 'Succeeded']
+assert final['progress']['skipped'] == ['diagnose'] and len(records(final, 'audit')) == 1
+assert len(final['attempts']) == 2 and len({r['dir'] for r in history(final)}) == 4
+assert all(Path(s['log']).is_file() for r in history(final) for s in r['steps'])
+assert final['submission']['conditions']['diagnose'] == 'failure'
+assert final['state'] == 'Succeeded' and final['epoch'] > before['epoch']
+assert [s['exit'] for s in records(final, 'gate')[0]['steps']] == [0, 0]
+assert 'test result: ok' in Path(records(final, 'slow')[1]['steps'][0]['log']).read_text()
+
+for record in history(final):
+    for step in record['steps']:
+        if record['state'] == 'Interrupted':
+            assert 'log_ref' not in step and 'result_ref' not in step
+        else:
+            assert evidence(record, step) == Path(step['log']).read_bytes()
+read_step('graph-log', 'slow', 1, 'test', refused=True)
+read_step('graph-log', 'slow', 2, '../test', refused=True)
+print('checkpointed evidence OK', flush=True)
+
+# Two concurrent builds in distinct trees; no slot for the third job.
+pin('''pipeline Rust {
+ job "slow" { check test }
+ job "peer" { check test }
+ job "waiting" { check test }
+}''')
+run = submit()
+child = work('cancel')
+active = running(2)
+assert len(history(active)) == 2 and records(active, 'peer')
+pids = []
+for r in history(active):
+    folder = Path(r['dir'])
+    assert (folder / 'src/src/lib.rs').read_text() == original
+    pid = int((folder / 'pid').read_text())
+    os.kill(pid, 0)
+    pids.append(pid)
+status('graph-cancel')
+child.wait(timeout=15)
+cancelled = status()
+print('cancel', run, cancelled['state'], pids, flush=True)
+assert cancelled['state'] == 'Canceled' and len(history(cancelled)) == 2
+assert all(r['state'] == 'Cancelled' for r in history(cancelled))
+for pid in pids:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        continue
+    raise AssertionError('live cargo after cancellation')
+
+lib.write_text('#[test]\nfn broken() {\n    panic!("broken");\n}\n')
+pin('''pipeline Rust {
+ job "bad" { max_attempts 2 check test }
+ job "blocked" { needs "bad" check fmt }
+ job "diagnose" { needs "bad" when failure check fmt }
+ job "audit" { needs "bad" when always check fmt }
+}''')
+run = submit()
+assert work('fail').wait(timeout=30) == 0
+failed = status()
+print('retry', run, failed['state'], failed['progress']['skipped'], flush=True)
+assert failed['state'] in ['Failed', 'DeadLetter']
+assert [r['state'] for r in records(failed, 'bad')] == ['Failed', 'Failed']
+assert failed['progress']['skipped'] == ['blocked']
+for name in ['diagnose', 'audit']:
+    assert [r['state'] for r in records(failed, name)] == ['Succeeded']
+
+bad = records(failed, 'bad')
+assert [r['steps'][0]['cache'] for r in bad] == ['miss', 'hit']
+assert len({r['steps'][0]['result_ref']['path'] for r in bad}) == 2
+for record in bad:
+    step = record['steps'][0]
+    Path(step['log']).unlink()
+    assert b'broken' in evidence(record, step)
+approve(['fmt'])
+read_step('graph-result', 'bad', 2, 'test', refused=True)
+approve(['fmt', 'clippy', 'test'])
+ref = bad[1]['steps'][0]['log_ref']['uri']
+artifact = state / 'graph-store' / ('a-' + hashlib.sha256(ref.encode()).hexdigest())
+artifact.write_bytes(b'corrupt')
+read_step('graph-log', 'bad', 2, 'test', refused=True)
+print('cache hit still failed; revocation and corruption denied', flush=True)
+
+# A second run uses the same marker, never the first run's verdict or log.
+run = submit()
+assert work('replay').wait(timeout=30) == 0
+replayed = records(status(), 'bad')
+assert len(replayed) == 2
+for record in replayed:
+    step = record['steps'][0]
+    assert step['cache'] == 'hit' and step['exit'] != 0
+    assert b'broken' in evidence(record, step)
+
+# Same source, narrower approval: first attempt must be cold again.
+approve(['fmt', 'test'])
+run = submit()
+assert work('policy').wait(timeout=30) == 0
+assert [r['steps'][0]['cache'] for r in records(status(), 'bad')] == ['miss', 'hit']
+print('cross-run hits and policy separation OK', flush=True)
+
+run = submit()
+approve(['fmt'])
+assert work('revoked').wait(timeout=15) == 0
+revoked = status()
+assert revoked['state'] in ['Failed', 'DeadLetter'] and not history(revoked)
+print('revocation OK', run)

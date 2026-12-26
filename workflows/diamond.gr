@@ -1,0 +1,20 @@
+pipeline Rust {
+    job "format" {
+        check fmt
+    }
+    job "lint" {
+        needs "format"
+        check clippy
+    }
+    job "tests" {
+        needs "format"
+        max_attempts 2
+        check test
+    }
+    job "verify" {
+        needs "lint"
+        needs "tests"
+        check fmt
+        check clippy
+    }
+}

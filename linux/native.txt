@@ -1,0 +1,4 @@
+cargo clippy -p stasis-rs --no-default-features --features dashboard,llm-genai -- -D clippy::disallowed_methods
+cargo clippy -p stasis-sim -- -D clippy::disallowed_methods
+cargo test -p stasis-rs --lib --tests --no-default-features --features dashboard,llm-genai -- --test-threads=8
+cargo test -p stasis-sim --release -- --test-threads=1

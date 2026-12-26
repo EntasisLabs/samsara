@@ -1,0 +1,25 @@
+#!/bin/sh
+# Render bundled examples or collect from a stopped, checkpointed DB copy.
+set -eu
+cd "$(dirname "$0")/.."
+export PYTHONDONTWRITEBYTECODE=1
+if [ "$#" -eq 0 ]; then
+    exec python3 dashboard/medousa.py dashboard/samples/*.json
+fi
+if [ "$#" -lt 2 ] || [ ! -f "$1/jobs.db" ] || [ -e "$1/jobs.db-wal" ] || [ -e "$1/jobs.db-journal" ]; then
+    echo 'Expected absolute stopped state directory (no WAL/journal) and run IDs' >&2
+    exit 2
+fi
+case $1 in /*) ;; *) exit 2;; esac
+umask 077
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cp "$1/jobs.db" "$tmp/jobs.db"
+shift
+n=0
+for id do
+    case $id in ''|*[!a-zA-Z0-9_-]*) exit 2;; esac
+    n=$((n+1))
+    CI_STATE="$tmp" ./ci graph-status "$id" >"$tmp/$n.json"
+done
+python3 dashboard/medousa.py "$tmp"/*.json

@@ -1,0 +1,18 @@
+pipeline Stasis {
+    job "core-lint" {
+        check lint_core
+    }
+    job "sim-lint" {
+        check lint_sim
+    }
+    job "core-tests" {
+        needs "core-lint"
+        when success
+        check test_core
+    }
+    job "sim-tests" {
+        needs "sim-lint"
+        when success
+        check test_sim
+    }
+}

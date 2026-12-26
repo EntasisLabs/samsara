@@ -1,0 +1,160 @@
+{
+  "attempts": [
+    {
+      "attempt_id": "job-3:execution:2",
+      "attempt_number": 1,
+      "duration_ms": null,
+      "error_message": "graph failed",
+      "execution_id": "job-3",
+      "finished_at": "2026-12-26T13:26:10.457686Z",
+      "guardrail_code": null,
+      "job_id": "job-3",
+      "outcome": "FatalFailure",
+      "policy_reason": null,
+      "started_at": "2026-12-26T13:26:08.793702Z",
+      "worker_id": "g64225-fail"
+    }
+  ],
+  "epoch": 2,
+  "error": "graph failed",
+  "id": "job-3",
+  "progress": {
+    "history": [
+      {
+        "attempt": {
+          "id": "bad",
+          "number": 1
+        },
+        "native_attempt": 1,
+        "state": "Failed",
+        "steps": [
+          {
+            "check": "test",
+            "elapsed_ms": 406,
+            "exit": 101,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-fail"
+      },
+      {
+        "attempt": {
+          "id": "bad",
+          "number": 2
+        },
+        "native_attempt": 1,
+        "state": "Failed",
+        "steps": [
+          {
+            "check": "test",
+            "elapsed_ms": 409,
+            "exit": 101,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-fail"
+      },
+      {
+        "attempt": {
+          "id": "audit",
+          "number": 1
+        },
+        "native_attempt": 1,
+        "state": "Succeeded",
+        "steps": [
+          {
+            "check": "fmt",
+            "elapsed_ms": 342,
+            "exit": 0,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-fail"
+      },
+      {
+        "attempt": {
+          "id": "diagnose",
+          "number": 1
+        },
+        "native_attempt": 1,
+        "state": "Succeeded",
+        "steps": [
+          {
+            "check": "fmt",
+            "elapsed_ms": 203,
+            "exit": 0,
+            "log": "redacted.log"
+          }
+        ],
+        "worker": "g64225-fail"
+      }
+    ],
+    "skipped": [
+      "blocked"
+    ],
+    "snapshot": {
+      "cancelled": false,
+      "jobs": {
+        "audit": {
+          "Finished": [
+            1,
+            "Succeeded"
+          ]
+        },
+        "bad": {
+          "Finished": [
+            2,
+            "Failed"
+          ]
+        },
+        "diagnose": {
+          "Finished": [
+            1,
+            "Succeeded"
+          ]
+        }
+      }
+    }
+  },
+  "state": "DeadLetter",
+  "submission": {
+    "commit": "ee0bdfa211899284538d5a3f3e727edb21684b9d",
+    "conditions": {
+      "audit": "always",
+      "diagnose": "failure"
+    },
+    "limit": 2,
+    "plan": {
+      "jobs": [
+        {
+          "id": "bad",
+          "max_attempts": 2,
+          "needs": []
+        },
+        {
+          "id": "blocked",
+          "max_attempts": 1,
+          "needs": [
+            "bad"
+          ]
+        },
+        {
+          "id": "diagnose",
+          "max_attempts": 1,
+          "needs": [
+            "bad"
+          ]
+        },
+        {
+          "id": "audit",
+          "max_attempts": 1,
+          "needs": [
+            "bad"
+          ]
+        }
+      ]
+    },
+    "repo": "third"
+  },
+  "worker": null
+}

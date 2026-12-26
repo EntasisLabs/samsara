@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "run_id": "example-run",
+  "source": {"repository": "trusted-rust-ci-engine", "revision": "05c90047514f46ed64b3fe3969c8498140594f7c"},
+  "environment": {"os": "linux", "arch": "x86_64", "toolchain": "cargo 1.99.0", "image_revision": "operator-verified-image-required"},
+  "workflow": {
+    "id": "self-check", "grapheme_source": "placeholder: replace with SDK-compiled Grapheme source", "entrypoint": "main",
+    "jobs": [{"id": "check", "needs": [], "steps": [{"id": "cargo-check", "capability": "ci.command.v1", "argv": ["cargo", "check", "--locked", "-j", "2"], "limits": {"timeout_ms": 120000, "memory_bytes": 2147483648, "cpu_millis": 2000, "max_processes": 32, "max_log_bytes": 1048576}}]}]
+  }
+}
