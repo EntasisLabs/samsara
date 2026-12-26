@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use rust_ci_engine::{
     contract::{ArtifactReference, LogReference},
     dag::{self, Attempt, Outcome, Snapshot, State},
-    onboarding::{PinnedWorkflow, Registry},
+    onboarding::{PinnedWorkflow, Registry, operator_file},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,14 +36,61 @@ struct Graph {
     limit: usize,
     conditions: std::collections::BTreeMap<String, dag::Condition>,
     plan: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inventory: Option<String>,
 }
 
 fn registry() -> Result<Registry> {
     Registry::load(&env::current_dir()?.join("registry.json"))
 }
 
+type Inventory = std::collections::BTreeMap<String, rust_ci_engine::universal::Slot>;
+
+fn inventory(graph: &Graph) -> Result<Option<Inventory>> {
+    let Some(hash) = &graph.inventory else {
+        return Ok(None);
+    };
+    let bytes = operator_file(&env::current_dir()?.join("workers.json"))?;
+    ensure!(
+        rust_ci_engine::universal::digest(&bytes) == *hash,
+        "worker inventory drift"
+    );
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+fn compatible(
+    slots: Option<&Inventory>,
+    node: &str,
+    job: &planner::PlannedJob,
+    local: bool,
+) -> bool {
+    slots.is_none_or(|slots| {
+        slots.get(node).is_some_and(|slot| {
+            job.steps.iter().all(|step| {
+                let tool = &step.argv[0];
+                if local {
+                    slot.executable(tool).is_some()
+                } else {
+                    slot.offers(tool)
+                }
+            })
+        })
+    })
+}
+
+fn packages(pin: &PinnedWorkflow<'_>) -> bool {
+    pin.allowed_checks().iter().any(|c| c.contains('/'))
+}
+
 fn authorize(pin: &PinnedWorkflow<'_>, plan: &planner::GraphPlan) -> Result<()> {
     ensure!(plan.jobs.len() <= 64, "too many jobs");
+    if packages(pin) {
+        ensure!(
+            planner::package_graph(pin.commit(), pin.source(), pin.allowed_checks())?.0 == *plan,
+            "package plan drift"
+        );
+        return Ok(());
+    }
     for job in &plan.jobs {
         ensure!(
             (1..=10).contains(&job.max_attempts),
@@ -70,8 +117,17 @@ fn compile(
     limit: usize,
 ) -> Result<(Graph, planner::GraphPlan, dag::Plan)> {
     ensure!((1..=4).contains(&limit), "limit must be 1..4");
-    let (plan, dag) = planner::compile_conditional_graph("rust", pin.source())?;
-    authorize(pin, &plan)?;
+    let (plan, dag, inventory) = if packages(pin) {
+        let (plan, dag) = planner::package_graph(pin.commit(), pin.source(), pin.allowed_checks())?;
+        ensure!(plan.jobs.len() <= 64, "too many jobs");
+        let bytes = operator_file(&env::current_dir()?.join("workers.json"))?;
+        serde_json::from_slice::<Inventory>(&bytes)?;
+        (plan, dag, Some(rust_ci_engine::universal::digest(&bytes)))
+    } else {
+        let (plan, dag) = planner::compile_conditional_graph("rust", pin.source())?;
+        authorize(pin, &plan)?;
+        (plan, dag, None)
+    };
     source::verify(pin, None)?;
     Ok((
         Graph {
@@ -82,6 +138,7 @@ fn compile(
             blob: pin.blob().into(),
             limit,
             conditions: dag.conditions().clone(),
+            inventory,
             plan: serde_json::to_value(&plan)?,
         },
         plan,
@@ -97,7 +154,12 @@ pub(super) async fn cli(rt: &StasisRuntime, args: &[String]) -> Result<()> {
             let (graph, _, _) = compile(&pin, limit.parse()?)?;
             println!("{}", rt.enqueue_job(graph).submit().await?.id());
         }
-        [op, name, hosts @ ..] if op == "graph-fleet" => fleet::coordinate(rt, name, hosts).await?,
+        [op, name, hosts @ ..] if op == "graph-fleet" => {
+            fleet::coordinate(rt, name, hosts, false).await?
+        }
+        [op, name, hosts @ ..] if op == "graph-local" => {
+            fleet::coordinate(rt, name, hosts, true).await?
+        }
         [op, worker] if op == "graph-work" => {
             verify_unit(worker)?;
             rt.register_consumer(Runner(worker.clone()))?;
@@ -147,7 +209,7 @@ pub(super) async fn cli(rt: &StasisRuntime, args: &[String]) -> Result<()> {
             );
         }
         _ => anyhow::bail!(
-            "graph-submit REPO FULL_OID LIMIT | graph-work NAME | graph-status ID | graph-cancel ID | graph-log/graph-result ID JOB DAG_ATTEMPT CHECK"
+            "graph-submit REPO FULL_OID LIMIT | graph-work NAME | graph-fleet/graph-local NAME NODE... | graph-status ID | graph-cancel ID | graph-log/graph-result ID JOB DAG_ATTEMPT CHECK"
         ),
     }
     Ok(())
@@ -229,6 +291,14 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
     let mut progress = resume(job.progress_json.as_deref())?;
     progress.retire("Interrupted", Outcome::Failed);
     let publisher = evidence::Publisher::new(&graph, &pin, &c.job_id)?;
+    if let Some(slots) = inventory(&graph)? {
+        ensure!(
+            plan.jobs
+                .iter()
+                .all(|j| compatible(Some(&slots), worker, j, true)),
+            "incompatible worker"
+        );
+    }
     let mut active: Vec<Process> = Vec::new();
     loop {
         ensure!(!c.is_cancelled(), "cancelled");
@@ -256,7 +326,7 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
                 let record = &mut progress.history[index];
                 let current = registry_from_disk(&graph, &plan)?;
                 source::verify(&current.pin(&graph.repo, &graph.commit)?, None)?;
-                active.push(start(c, index, record, next).await?);
+                active.push(start(&graph, c, index, record, next).await?);
                 c.progress(&progress).await?;
                 continue;
             }
@@ -314,7 +384,7 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
             let current = registry_from_disk(&graph, &plan)?;
             let pinned = current.pin(&graph.repo, &graph.commit)?;
             source::verify(&pinned, Some(&src))?;
-            active.push(start(c, index, record, &spec.steps[0]).await?);
+            active.push(start(&graph, c, index, record, &spec.steps[0]).await?);
             c.progress(&progress).await?;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -328,6 +398,11 @@ fn registry_from_disk(graph: &Graph, plan: &planner::GraphPlan) -> Result<Regist
         pin.root() == graph.root && pin.workflow() == graph.workflow && pin.blob() == graph.blob,
         "pin drift"
     );
+    ensure!(
+        packages(&pin) == graph.inventory.is_some(),
+        "approval mode changed"
+    );
+    inventory(graph)?;
     authorize(&pin, plan)?;
     Ok(registry)
 }
@@ -340,11 +415,11 @@ struct Process {
 }
 impl Drop for Process {
     fn drop(&mut self) {
-        // Kill the private process group, including rustc/test descendants.
-        let _ = Command::new("/bin/kill")
-            .args(["-KILL", "--", &format!("-{}", self.child.id())])
-            .stderr(Stdio::null())
-            .status();
+        // Kill the attempt process group, not just the tool itself.
+        use rustix::process::{Pid, Signal, kill_process_group};
+        if let Some(pid) = Pid::from_raw(self.child.id() as i32) {
+            let _ = kill_process_group(pid, Signal::KILL);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -367,26 +442,49 @@ impl Process {
     }
 }
 async fn start(
+    graph: &Graph,
     c: &JobContext,
     index: usize,
     record: &mut Record,
     step: &planner::PlannedStep,
 ) -> Result<Process> {
     c.heartbeat().await?;
-    spawn_step(index, record, step)
+    spawn_step(graph, index, record, step)
 }
 
-fn spawn_step(index: usize, record: &mut Record, step: &planner::PlannedStep) -> Result<Process> {
+fn spawn_step(
+    graph: &Graph,
+    index: usize,
+    record: &mut Record,
+    step: &planner::PlannedStep,
+) -> Result<Process> {
     let path = record.dir.join(format!("{}.log", step.id));
     let (capture, log) = capture::Capture::open(&path)?;
-    let child = Command::new(&step.argv[0])
+    let mut cmd = if let Some(slots) = inventory(graph)? {
+        let tool = slots
+            .get(&record.worker)
+            .and_then(|slot| slot.executable(&step.argv[0]))
+            .context("worker or tool not approved")?;
+        let mut cmd = Command::new(tool);
+        let path = env::join_paths([
+            tool.parent().context("tool directory")?,
+            std::path::Path::new("/usr/bin"),
+            std::path::Path::new("/bin"),
+        ])?;
+        cmd.env_clear().env("HOME", &record.dir).env("PATH", path);
+        cmd
+    } else {
+        let mut cmd = Command::new(&step.argv[0]);
+        cmd.env("CARGO_NET_OFFLINE", "true")
+            .env("CARGO_BUILD_JOBS", "5")
+            .env("CARGO_PROFILE_DEV_DEBUG", "0")
+            .env("CARGO_TARGET_DIR", record.dir.join("target"));
+        cmd
+    };
+    let child = cmd
         .args(&step.argv[1..])
         .current_dir(record.dir.join("src"))
         .env("TMPDIR", record.dir.join("tmp"))
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_BUILD_JOBS", "5")
-        .env("CARGO_PROFILE_DEV_DEBUG", "0")
-        .env("CARGO_TARGET_DIR", record.dir.join("target"))
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)

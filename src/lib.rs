@@ -1,4 +1,8 @@
 pub mod admission;
+// Preserve the upstream 2021 edition source byte-for-byte.
+#[allow(dead_code, clippy::collapsible_if)]
+#[path = "../vendor/automation/src/lib.rs"]
+mod automation;
 pub mod contract;
 pub mod dag;
 pub mod executor;

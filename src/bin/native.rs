@@ -316,9 +316,9 @@ impl JobConsumer<Build> for Worker {
 async fn main() -> Fallible<()> {
     let a: Vec<_> = env::args().collect();
     if let [_, op, name] = a.as_slice()
-        && op == "fleet-agent"
+        && matches!(op.as_str(), "fleet-agent" | "local-agent")
     {
-        return graph::fleet::agent(name);
+        return graph::fleet::agent(name, op == "local-agent");
     }
     // Compile local edits for review. Never enqueue arbitrary source.
     if let [_, op, repo, path] = a.as_slice()

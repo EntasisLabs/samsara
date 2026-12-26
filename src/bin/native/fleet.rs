@@ -79,7 +79,7 @@ fn digest(value: impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&value)?)))
 }
 fn identity(g: &Graph) -> Result<String> {
-    digest((
+    let base = digest((
         &g.repo,
         &g.commit,
         &g.workflow,
@@ -87,7 +87,11 @@ fn identity(g: &Graph) -> Result<String> {
         g.limit,
         &g.conditions,
         &g.plan,
-    ))
+    ))?;
+    match &g.inventory {
+        Some(hash) => digest((base, hash)),
+        None => Ok(base),
+    }
 }
 fn valid(s: &str) -> bool {
     (1..=48).contains(&s.len())
@@ -168,12 +172,14 @@ fn receive<T: serde::de::DeserializeOwned>(input: &mut impl Read) -> Result<T> {
     }
 }
 
-pub(crate) fn agent(node: &str) -> Result<()> {
+pub(crate) fn agent(node: &str, local: bool) -> Result<()> {
     ensure!(valid(node));
-    verify_unit(node)?;
-    serve(node, io::stdout())
+    if !local {
+        verify_unit(node)?;
+    }
+    serve(node, io::stdout(), local)
 }
-fn serve(node: &str, mut output: impl Write + AsFd) -> Result<()> {
+fn serve(node: &str, mut output: impl Write + AsFd, local: bool) -> Result<()> {
     let mut input = io::stdin();
     nonblock(&input)?;
     nonblock(&output)?;
@@ -187,12 +193,20 @@ fn serve(node: &str, mut output: impl Write + AsFd) -> Result<()> {
     let registry = registry()?;
     let pin = registry.pin(&req.repo, &req.commit)?;
     let (graph, plan, _) = compile(&pin, req.limit)?;
+    ensure!(
+        !local || graph.inventory.is_some(),
+        "local transport requires package approval"
+    );
     ensure!(identity(&graph)? == req.plan, "plan drift");
     let job = plan
         .jobs
         .iter()
         .find(|j| j.id == req.job)
         .context("unknown job")?;
+    ensure!(
+        compatible(inventory(&graph)?.as_ref(), node, job, true),
+        "incompatible worker"
+    );
     ensure!((1..=job.max_attempts).contains(&req.number));
     let dir = env::current_dir()?.join(format!("slot-{}", req.fence));
     fs::create_dir(&dir)?;
@@ -234,7 +248,7 @@ fn serve(node: &str, mut output: impl Write + AsFd) -> Result<()> {
                 "wrong permit"
             );
             if process.is_none() {
-                process = Some(spawn_step(0, &mut rec, step)?);
+                process = Some(spawn_step(&graph, 0, &mut rec, step)?);
             }
             let Some(reason) = process.as_mut().unwrap().poll(&mut rec)? else {
                 event = Event::Running;
@@ -341,8 +355,15 @@ impl Drop for Session {
     }
 }
 impl Session {
-    fn open(index: usize, req: Offer) -> Result<Self> {
-        let mut child = transport(&req.node)?.stdin(Stdio::piped()).spawn()?;
+    fn open(index: usize, req: Offer, local: bool) -> Result<Self> {
+        let mut cmd = if local {
+            let mut cmd = Command::new(env::current_exe()?);
+            cmd.args(["local-agent", &req.node]).stdout(Stdio::piped());
+            cmd
+        } else {
+            transport(&req.node)?
+        };
+        let mut child = cmd.stdin(Stdio::piped()).spawn()?;
         #[cfg(not(test))]
         let input = child.stdout.take().unwrap();
         #[cfg(test)]
@@ -399,8 +420,13 @@ impl Reply {
         Ok(())
     }
 }
-struct Fleet(String, Vec<String>);
-pub(super) async fn coordinate(rt: &StasisRuntime, name: &str, hosts: &[String]) -> Result<()> {
+struct Fleet(String, Vec<String>, bool);
+pub(super) async fn coordinate(
+    rt: &StasisRuntime,
+    name: &str,
+    hosts: &[String],
+    local: bool,
+) -> Result<()> {
     ensure!(
         valid(name)
             && (1..=4).contains(&hosts.len())
@@ -409,8 +435,10 @@ pub(super) async fn coordinate(rt: &StasisRuntime, name: &str, hosts: &[String])
         "graph-fleet NAME ALIAS [ALIAS ...] (1..4 distinct)"
     );
     #[cfg(not(test))]
-    verify_unit(name)?;
-    rt.register_consumer(Fleet(name.into(), hosts.to_vec()))?;
+    if !local {
+        verify_unit(name)?;
+    }
+    rt.register_consumer(Fleet(name.into(), hosts.to_vec(), local))?;
     println!(
         "{}",
         json!({"processed":rt.process_once("graphs",name).await?})
@@ -421,7 +449,9 @@ pub(super) async fn coordinate(rt: &StasisRuntime, name: &str, hosts: &[String])
 impl JobConsumer<Graph> for Fleet {
     async fn consume(&self, g: Graph, c: JobContext) -> JobResult<String> {
         #[cfg(not(test))]
-        verify_unit(&self.0).map_err(|e| JobConsumeError::Fatal(e.to_string()))?;
+        if !self.2 {
+            verify_unit(&self.0).map_err(|e| JobConsumeError::Fatal(e.to_string()))?;
+        }
         self.schedule(g, &c)
             .await
             .map_err(|e| JobConsumeError::Fatal(format!("{e:#}")))
@@ -494,6 +524,21 @@ impl Fleet {
         let pin = reg.pin(&g.repo, &g.commit)?;
         let (fresh, plan, dag) = compile(&pin, g.limit)?;
         ensure!(fresh == g, "pinned plan drift");
+        ensure!(
+            !self.2 || g.inventory.is_some(),
+            "local transport requires package approval"
+        );
+        let slots = inventory(&g)?;
+        let mut eligible = std::collections::BTreeMap::new();
+        for job in &plan.jobs {
+            let names = self
+                .1
+                .iter()
+                .filter(|n| compatible(slots.as_ref(), n, job, self.2))
+                .collect::<BTreeSet<_>>();
+            ensure!(!names.is_empty(), "no compatible worker for {}", job.id);
+            eligible.insert(job.id.as_str(), names);
+        }
         let publisher = evidence::Publisher::new(&g, &pin, &c.job_id)?;
         let hash = identity(&g)?;
         let rt = crate::store::open().await?;
@@ -556,8 +601,24 @@ impl Fleet {
                     r.native_attempt == c.attempt && r.worker == *n && r.state == "Disconnected"
                 })
             });
+            let mut assignments = std::collections::VecDeque::new();
             let d = dag
-                .decide(&p.snapshot, g.limit.min(nodes.len()))
+                .decide_matching(&p.snapshot, g.limit.min(nodes.len()), |id| {
+                    let Some(pos) = nodes.iter().position(|n| {
+                        eligible[id].contains(n)
+                            && !assignments.contains(n)
+                            && !p
+                                .history
+                                .iter()
+                                .any(|r| r.state == "Running" && r.worker == *n)
+                    }) else {
+                        return false;
+                    };
+                    let node = nodes.remove(pos);
+                    nodes.push(node.clone());
+                    assignments.push_back(node);
+                    true
+                })
                 .map_err(anyhow::Error::msg)?;
             let outcome = d.outcome();
             p.snapshot = d.next;
@@ -568,18 +629,13 @@ impl Fleet {
                 return Ok(serde_json::to_string(&p)?);
             }
             ensure!(!nodes.is_empty(), "all fleet slots disconnected");
+            ensure!(
+                !active.is_empty() || !d.ready.is_empty(),
+                "no compatible fleet slots remain"
+            );
             let first = p.history.len();
             for attempt in d.ready {
-                let pos = nodes
-                    .iter()
-                    .position(|n| {
-                        !p.history
-                            .iter()
-                            .any(|r| r.state == "Running" && r.worker == *n)
-                    })
-                    .context("no idle slot")?;
-                let node = nodes.remove(pos);
-                nodes.push(node.clone());
+                let node = assignments.pop_front().context("no reserved slot")?;
                 let dir = env::current_dir()?.join(format!(
                     "{}-{}-{}-{}",
                     c.job_id, c.attempt, attempt.id, attempt.number
@@ -612,7 +668,7 @@ impl Fleet {
                     fence,
                 };
                 c.heartbeat().await?;
-                match Session::open(i, req) {
+                match Session::open(i, req, self.2) {
                     Ok(s) => active.push(s),
                     Err(e) => {
                         eprintln!("launch failed: {e}");
@@ -636,7 +692,7 @@ impl Fleet {
 #[ignore = "private subprocess for linux/fleet-verify"]
 fn fixture_agent() -> Result<()> {
     fs::write("agent.pid", std::process::id().to_string())?;
-    serve(&env::var("FLEET_NODE")?, io::stderr())
+    serve(&env::var("FLEET_NODE")?, io::stderr(), false)
 }
 #[cfg(test)]
 #[tokio::test]
@@ -647,7 +703,7 @@ async fn fixture_coordinator() -> Result<()> {
         .split(',')
         .map(String::from)
         .collect::<Vec<_>>();
-    coordinate(&rt, "fixture", &hosts).await
+    coordinate(&rt, "fixture", &hosts, false).await
 }
 
 #[cfg(test)]

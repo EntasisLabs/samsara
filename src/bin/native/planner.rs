@@ -1,7 +1,7 @@
 use anyhow::{Result, bail, ensure};
 use grapheme_artifact::{MirExtensionItem as Item, MirExtensionSlotValue as Slot};
 use grapheme_compiler::{CompileOptions, SyntaxCatalog, compile_program, parse};
-use rust_ci_engine::dag;
+use rust_ci_engine::{dag, universal};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -46,25 +46,13 @@ pub struct PlannedStep {
 
 fn step(task: &str, allowed: &[&str]) -> Result<PlannedStep> {
     ensure!(allowed.contains(&task), "forbidden check {task}");
-    // Only split fixed literals. No source text contributes command arguments.
-    let command = match task {
-        "lint_core" => {
-            "cargo clippy -p stasis-rs --no-default-features --features dashboard,llm-genai -- -D clippy::disallowed_methods"
-        }
-        "lint_sim" => "cargo clippy -p stasis-sim -- -D clippy::disallowed_methods",
-        "test_core" => {
-            "cargo test -p stasis-rs --lib --tests --no-default-features --features dashboard,llm-genai -- --test-threads=8"
-        }
-        "test_sim" => "cargo test -p stasis-sim --release -- --test-threads=1",
-        "lint" => "cargo clippy --workspace --locked",
-        "test" => "cargo test --workspace --locked",
-        "fmt" => "cargo fmt --all -- --check",
-        "clippy" => "cargo clippy --workspace --all-targets --locked -- -D warnings",
-        _ => bail!("unknown check"),
-    };
+    // Legacy syntax is an alias for a sealed SDK package. Preserve v1 wire IDs.
     Ok(PlannedStep {
         id: task.into(),
-        argv: command.split_ascii_whitespace().map(String::from).collect(),
+        argv: rust_ci_engine::onboarding::compatibility_argv(task)?
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
     })
 }
 
@@ -293,4 +281,68 @@ fn rejects() {
     ] {
         assert!(compile("stasis", &s).is_err(), "{s}");
     }
+}
+
+/// Project the same typed plan used by the standalone planner into native
+/// execution records. Keep the entire IR in the graph identity, not just argv.
+pub fn package_graph(
+    commit: &str,
+    text: &str,
+    allowed: &[String],
+) -> Result<(GraphPlan, dag::Plan)> {
+    let dir = std::env::current_dir()?.join("packages");
+    ensure!(
+        dir.symlink_metadata()?.is_dir(),
+        "expected real packages directory"
+    );
+    let lock = rust_ci_engine::onboarding::operator_file(&dir.join("catalog.json"))?;
+    let plan = universal::lower(commit.into(), text, &lock, |id| {
+        rust_ci_engine::onboarding::operator_file(&dir.join(format!("{id}.json")))
+    })?;
+    let dag = plan.schedule()?;
+    let mut jobs = Vec::new();
+    for job in &plan.jobs {
+        ensure!(
+            (1..=64).contains(&job.id.len())
+                && job
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
+            "unsafe job id"
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        let mut steps = Vec::new();
+        for (i, op) in plan.steps[&job.id].iter().enumerate() {
+            let qualified = format!("{}/{}", op.package, op.operation);
+            ensure!(
+                allowed.contains(&qualified),
+                "operation denied: {}",
+                op.operation
+            );
+            ensure!(i < 64 && qualified.len() <= 112, "oversized package job");
+            let id = if seen.insert(&op.operation) {
+                op.operation.clone()
+            } else {
+                format!("{}-{}", op.operation, i + 1)
+            };
+            steps.push(PlannedStep {
+                id,
+                argv: op.argv.clone(),
+            });
+        }
+        jobs.push(PlannedJob {
+            id: job.id.clone(),
+            needs: job.needs.clone(),
+            max_attempts: job.max_attempts,
+            steps,
+        });
+    }
+    Ok((
+        GraphPlan {
+            source: text.into(),
+            ir: serde_json::to_value(plan)?,
+            jobs,
+        },
+        dag,
+    ))
 }

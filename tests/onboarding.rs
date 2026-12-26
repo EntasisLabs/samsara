@@ -179,6 +179,12 @@ fn fail_closed_on_bad_registry_and_unsafe_paths() {
         ("root", json!(f.root.join(".ci"))),
         ("shell", json!(true)),
         ("checks", json!(["run"])),
+        ("checks", json!(["lint_core"])),
+        ("checks", json!(["test", "suite/test"])),
+        ("checks", json!(["suite/test", "suite/test"])),
+        ("checks", json!(["suite/../test"])),
+        ("checks", json!(["suite/bad-id"])),
+        ("checks", json!(["catalog/test"])),
         ("checks", json!([])),
         ("checks", json!(["fmt", "fmt"])),
     ] {

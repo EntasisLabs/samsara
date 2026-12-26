@@ -48,6 +48,13 @@ struct Namespace {
 }
 impl Namespace {
     fn new(graph: &Graph, pin: &PinnedWorkflow<'_>) -> Result<Self> {
+        if let Some(inventory) = &graph.inventory {
+            return Ok(Self {
+                trust: hash(("packages-v1", pin.allowed_checks(), pin.root()))?,
+                tools: inventory.clone(),
+                inputs: hash(graph)?,
+            });
+        }
         let version = |program: &str| -> Result<Vec<u8>> {
             let out = Command::new(program).arg("-vV").output()?;
             ensure!(out.status.success(), "unknown toolchain");

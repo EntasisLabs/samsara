@@ -5,16 +5,18 @@
 //! "workflow":".ci/build.gr","checks":["fmt","clippy","test"]}]`.
 //! Trust the local Git installation, metadata and filesystem (no concurrent
 //! tampering). This reads source, not a validation of Grapheme or a sandbox:
-//! compile the returned bytes and resolve every IR check through `commands`.
+//! use `commands` for legacy checks or validate each qualified SDK operation
+//! against `allowed_checks` after resolving the pinned catalog.
 use crate::validation::full_revision;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::File,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::LazyLock,
 };
 
 pub const MAX_WORKFLOW_BYTES: usize = 64 * 1024;
@@ -40,22 +42,57 @@ pub struct PinnedWorkflow<'a> {
     source: String,
 }
 
+/// The old grammar names fixed, parameterless operations. Resolve the sealed
+/// package once and retain borrowed slices for the original commands API.
+pub fn compatibility_argv(id: &str) -> Result<&'static [&'static str]> {
+    static PLANS: LazyLock<Vec<crate::automation::Plan>> = LazyLock::new(|| {
+        use sha2::{Digest, Sha256};
+        let bytes = include_bytes!("compat.json");
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        let lock = serde_json::json!({"sdk":1,"packages":[{"id":"compat","version":"1.0.0","sha256":digest}]});
+        let catalog =
+            crate::automation::Catalog::resolve(
+                lock.to_string().as_bytes(),
+                |_| Ok(bytes.to_vec()),
+            )
+            .expect("invalid embedded compatibility package");
+        catalog
+            .operations()
+            .map(|op| {
+                catalog
+                    .lower(&op.name, &BTreeMap::new())
+                    .expect("compatibility operations must require no arguments")
+            })
+            .collect()
+    });
+    static ARGV: LazyLock<BTreeMap<&str, Vec<&str>>> = LazyLock::new(|| {
+        PLANS
+            .iter()
+            .map(|op| {
+                (
+                    op.operation.as_str(),
+                    op.argv.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect()
+    });
+    ARGV.get(id)
+        .map(Vec::as_slice)
+        .context("unknown compatibility check")
+}
+
 fn argv(id: &str) -> Result<&'static [&'static str]> {
-    Ok(match id {
-        "fmt" => &["cargo", "fmt", "--all", "--", "--check"],
-        "clippy" => &[
-            "cargo",
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--",
-            "-D",
-            "warnings",
-        ],
-        "test" => &["cargo", "test", "--workspace", "--locked"],
-        _ => anyhow::bail!("unknown Rust check"),
-    })
+    ensure!(
+        matches!(id, "fmt" | "clippy" | "test"),
+        "unknown Rust check"
+    );
+    compatibility_argv(id)
+}
+
+fn sdk_id(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 impl PinnedWorkflow<'_> {
@@ -108,42 +145,50 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+/// Read bounded operator state with the same trust boundary as the registry.
+/// Callers supply fixed paths, never paths taken from a workflow.
+pub fn operator_file(path: &Path) -> Result<Vec<u8>> {
+    ensure!(
+        path.is_absolute() && path.symlink_metadata()?.is_file(),
+        "expected absolute regular operator file"
+    );
+    let path = path.canonicalize()?;
+    for dir in path.ancestors().skip(1) {
+        ensure!(
+            !dir.join(".git").try_exists()? && dir.file_name().is_none_or(|n| n != ".git"),
+            "registry inside Git checkout"
+        );
+    }
+    let file = File::open(&path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_REGISTRY_BYTES as u64,
+        "invalid operator file or size"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let uid = Command::new("/usr/bin/id").arg("-u").env_clear().output()?;
+        ensure!(
+            uid.status.success()
+                && String::from_utf8(uid.stdout)?.trim() == meta.uid().to_string()
+                && meta.mode() & 0o022 == 0
+                && meta.nlink() == 1,
+            "operator file must be operator-owned, private to writes and unlinked elsewhere"
+        );
+    }
+    let mut data = Vec::new();
+    file.take(MAX_REGISTRY_BYTES as u64 + 1)
+        .read_to_end(&mut data)?;
+    ensure!(data.len() <= MAX_REGISTRY_BYTES, "oversized operator file");
+    Ok(data)
+}
+
 impl Registry {
     /// Load once from the operator's file. Reload to apply changes/revocations.
     pub fn load(path: &Path) -> Result<Self> {
-        ensure!(
-            path.is_absolute() && path.symlink_metadata()?.is_file(),
-            "expected absolute regular registry file"
-        );
+        let data = operator_file(path)?;
         let path = path.canonicalize()?;
-        for dir in path.ancestors().skip(1) {
-            ensure!(
-                !dir.join(".git").try_exists()? && dir.file_name().is_none_or(|n| n != ".git"),
-                "registry inside Git checkout"
-            );
-        }
-        let file = File::open(&path)?;
-        let meta = file.metadata()?;
-        ensure!(
-            meta.is_file() && meta.len() <= MAX_REGISTRY_BYTES as u64,
-            "invalid registry file or size"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let uid = Command::new("/usr/bin/id").arg("-u").env_clear().output()?;
-            ensure!(
-                uid.status.success()
-                    && String::from_utf8(uid.stdout)?.trim() == meta.uid().to_string()
-                    && meta.mode() & 0o022 == 0
-                    && meta.nlink() == 1,
-                "registry must be operator-owned, private to writes and unlinked elsewhere"
-            );
-        }
-        let mut data = Vec::new();
-        file.take(MAX_REGISTRY_BYTES as u64 + 1)
-            .read_to_end(&mut data)?;
-        ensure!(data.len() <= MAX_REGISTRY_BYTES, "oversized registry");
         let mut entries: Vec<Approval> = serde_json::from_slice(&data)?;
         let mut ids = HashSet::new();
         for entry in &mut entries {
@@ -163,8 +208,23 @@ impl Registry {
             );
             ensure!(!entry.checks.is_empty(), "missing allowed checks");
             let mut checks = HashSet::new();
+            let qualified = entry.checks[0].contains('/');
             for check in &entry.checks {
-                argv(check)?;
+                ensure!(
+                    qualified == check.contains('/'),
+                    "cannot mix package and legacy grants"
+                );
+                if let Some((package, operation)) = check.split_once('/') {
+                    ensure!(
+                        check.len() <= 112
+                            && package != "catalog"
+                            && sdk_id(package)
+                            && sdk_id(operation),
+                        "invalid qualified check"
+                    );
+                } else {
+                    argv(check)?;
+                }
                 ensure!(checks.insert(check), "duplicate allowed check");
             }
             ensure!(

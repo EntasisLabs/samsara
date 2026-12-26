@@ -22,8 +22,8 @@ capability query (the compiler requires an executable definition), and prints
 source, `grapheme-ext/1` and commands. The query is never executed. The two
 Stasis forms have different source and IR but must lower to identical argv.
 Only one `native` job is supported. `syntax.gr` defines the vocabulary;
-`src/bin/native/planner.rs` owns the allowed tasks, suite expansion and Cargo
-arguments. No freeform shell, repository paths or runtime capability grants.
+`src/bin/native/planner.rs` owns the allowed tasks and suite expansion;
+`src/compat.json` defines the fixed argv through the automation SDK. No freeform shell, repository paths or runtime capability grants.
 
 `./ci submit stasis` selects the embedded long form; `./ci submit rustci`
 selects the shorthand. Both are gated against the pinned native workflow.

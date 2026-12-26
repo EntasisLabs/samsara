@@ -4,6 +4,8 @@
 
 If a worker disappears halfway through a build, Samsara can recover the run. [Stasis](https://github.com/EntasisLabs/stasis) keeps the checkpoint and decides which worker may commit a result. A check can run more than once, but a late worker cannot overwrite the winner.
 
+For typed `step` workflows and tool-based scheduling, see [package graphs on the native worker](docs/PACKAGE-GRAPHS.md). Existing Rust `check` workflows remain supported.
+
 ## See a run in two minutes
 
 On macOS or Linux with Git and Python 3.11+, render the included run history. No server, account or Rust build required.

@@ -1,4 +1,5 @@
 //! RFC0 trusted local host. Plans are inert; both processes check operator grants.
+use crate::automation;
 use crate::dag;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -9,12 +10,8 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
-// Preserve the upstream 2021 edition source byte-for-byte.
-#[allow(dead_code, clippy::collapsible_if)]
-#[path = "../../vendor/automation/src/lib.rs"]
-mod automation;
 mod planner;
-pub use planner::plan;
+pub use planner::{lower, plan};
 mod worker;
 pub use worker::execute;
 
@@ -78,9 +75,9 @@ pub struct Plan {
     source: String,
     workflow: String,
     catalog: String,
-    jobs: Vec<dag::Job>,
+    pub jobs: Vec<dag::Job>,
     conditions: BTreeMap<String, dag::Condition>,
-    steps: BTreeMap<String, Vec<automation::Plan>>,
+    pub steps: BTreeMap<String, Vec<automation::Plan>>,
 }
 impl Plan {
     pub fn schedule(&self) -> Result<dag::Plan> {
@@ -96,7 +93,7 @@ struct Tool {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Slot {
+pub struct Slot {
     os: String,
     arch: String,
     idle: bool,
@@ -167,17 +164,37 @@ impl Admission {
                     && slot.os == std::env::consts::OS
                     && slot.arch == std::env::consts::ARCH
                     && self.plan.steps.get(id).is_some_and(|steps| {
-                        steps.iter().all(|step| {
-                            slot.tools.get(&step.tool).is_some_and(|t| {
-                                t.path.is_absolute()
-                                    && t.path.metadata().is_ok_and(|m| {
-                                        m.is_file() && m.permissions().mode() & 0o111 != 0
-                                    })
-                                    && fs::read(&t.path).is_ok_and(|b| digest(&b) == t.sha256)
-                            })
-                        })
+                        steps
+                            .iter()
+                            .all(|step| slot.executable(&step.tool).is_some())
                     })
             })
             .map(|(name, _)| name.as_str())
+    }
+}
+
+impl Slot {
+    /// Remote routing uses declared inventory. Only the executing host can
+    /// check its own filesystem and platform.
+    pub fn offers(&self, tool: &str) -> bool {
+        self.idle
+            && !self.os.is_empty()
+            && !self.arch.is_empty()
+            && self.tools.get(tool).is_some_and(|t| {
+                t.path.is_absolute()
+                    && t.sha256.len() == 64
+                    && t.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+    }
+    pub fn executable(&self, tool: &str) -> Option<&Path> {
+        let t = self.tools.get(tool)?;
+        (self.offers(tool)
+            && self.os == std::env::consts::OS
+            && self.arch == std::env::consts::ARCH
+            && t.path
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            && fs::read(&t.path).is_ok_and(|b| digest(&b) == t.sha256))
+        .then_some(t.path.as_path())
     }
 }

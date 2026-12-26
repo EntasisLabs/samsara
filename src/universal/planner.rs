@@ -5,7 +5,19 @@ use grapheme_compiler::{self as compiler, SyntaxCatalog, ast::Definition};
 
 pub fn plan(root: &Path, dir: &Path) -> Result<Plan> {
     let (source, text) = snapshot(root, None)?;
-    let ast = compiler::parse(&text)?;
+    lower(source, &text, &fs::read(dir.join("catalog.json"))?, |id| {
+        Ok(fs::read(dir.join(format!("{id}.json")))?)
+    })
+}
+
+/// Compile already pinned workflow bytes against an operator catalog.
+pub fn lower(
+    source: String,
+    text: &str,
+    lock: &[u8],
+    read: impl Fn(&str) -> Result<Vec<u8>>,
+) -> Result<Plan> {
+    let ast = compiler::parse(text)?;
     ensure!(
         ast.imports.is_empty() && matches!(ast.definitions.as_slice(), [Definition::Extension(_)]),
         "expected one CI declaration without imports"
@@ -21,16 +33,13 @@ pub fn plan(root: &Path, dir: &Path) -> Result<Plan> {
         pipeline.keyword == "pipeline" && !pipeline.items.is_empty(),
         "expected nonempty pipeline"
     );
-    let lock = fs::read(dir.join("catalog.json"))?;
-    let catalog = automation::Catalog::resolve(&lock, |id| {
-        fs::read(dir.join(format!("{id}.json"))).map_err(|e| e.to_string())
-    })
-    .map_err(anyhow::Error::msg)?;
+    let catalog = automation::Catalog::resolve(lock, |id| read(id).map_err(|e| e.to_string()))
+        .map_err(anyhow::Error::msg)?;
     let mut plan = Plan {
         schema: 1,
         source,
         workflow: digest(text.as_bytes()),
-        catalog: digest(&lock),
+        catalog: digest(lock),
         jobs: vec![],
         conditions: BTreeMap::new(),
         steps: BTreeMap::new(),
