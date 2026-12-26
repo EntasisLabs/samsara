@@ -28,7 +28,7 @@ arguments. No freeform shell, repository paths or runtime capability grants.
 `./ci submit stasis` selects the embedded long form; `./ci submit rustci`
 selects the shorthand. Both are gated against the pinned native workflow.
 `./ci submit engine` runs the scaffolded workspace template against the
-engine itself at `74e9063c42d19b7bac08811f0e930ce2c4ef6978` in the build
+engine itself at `737abea9f29c6712724f390d2e98db7da98a5abd` in the build
 checkout (requires the Git object and cached dependencies). Use `./ci result`
 and the offline inspector for engine jobs; `linux/verify` is Stasis-specific.
 Use a fresh absolute CI_STATE per workload. Keep the binary and pins fixed

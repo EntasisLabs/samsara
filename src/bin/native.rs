@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 const REV: &str = "66a3027a76e1efa0ab4ab198844a4f42d5913d45";
-const ENGINE_REV: &str = "74e9063c42d19b7bac08811f0e930ce2c4ef6978";
+const ENGINE_REV: &str = "737abea9f29c6712724f390d2e98db7da98a5abd";
 const PLAN: &str = include_str!("../../linux/ci.gr");
 const NATIVE: &str = include_str!("../../linux/native.txt");
 #[derive(Clone, Debug, Serialize, Deserialize, StasisJob)]
