@@ -35,6 +35,19 @@ After formatting passes, lint and tests can run concurrently. Tests get **two at
 
 The operator approves a local repository, exact commit, workflow path and allowed checks. The workflow selects checks, not arbitrary shell commands. See [Run your first graph](docs/FIRST-RUN.md) for a complete Linux example.
 
+### VS Code: highlighting and completion
+
+Install the Grapheme VS Code extension and open the folder containing `grapheme.toml`. Samsara itself and the [mounted `rustci` template](docs/LINUX.md#grapheme-ci-capability-rfc-0021) already include it. For another project, run one of these from the Samsara checkout (Python 3.11+, no Rust build):
+
+```sh
+./ci editor-setup ../my-project                          # existing ci.gr
+./ci editor-setup ../new-project --template rustworkspace # also create a pipeline
+```
+
+Commit `grapheme.toml` and `samsara-syntax.gr` alongside `ci.gr`. Setup never replaces files. If you already have a config, add `syntax = "samsara-syntax.gr"` under `[project]` and rerun. If you need another syntax, use a separate workflow folder instead.
+
+Open `ci.gr` and trigger suggestions after `check ` inside a job. Restart the Grapheme language server if the file was already open. LSP 0.16.0 may incorrectly report “program contains no executable definitions” for workflow-only files.
+
 ## Build and preview
 
 Use Rust 1.95+, Cargo, Bash, Git and a native build toolchain. The first build fetches pinned dependencies. The Grapheme compiler is embedded.

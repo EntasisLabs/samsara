@@ -4,6 +4,12 @@ origin=$PWD
 cd "$(dirname "$0")"
 export PATH=$HOME/.cargo/bin:$PATH
 bin=$PWD/target/debug/native
+if [[ ${1:-} == editor-setup ]]; then
+  setup=$PWD/capabilities/ci/editor_setup.py
+  cd "$origin"
+  shift
+  exec python3 "$setup" "$@"
+fi
 if [[ ${1:-} == plan ]]; then
   cd "$origin"
   exec "$bin" "$@"

@@ -1,0 +1,3 @@
+[project]
+name = "samsara"
+syntax = "capabilities/ci/syntax.gr"
