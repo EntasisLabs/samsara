@@ -1,0 +1,32 @@
+#!/bin/bash
+# Run one bounded experiment on a dedicated shared queue. No installed services.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+: "${SAMSARA_SURREAL_CONFIG:?Set the absolute path to the private queue config}"
+case ${1:-} in 10|100|1000) ;; *) echo 'usage: linux/lab-run 10|100|1000 NEW_DIRECTORY [slots:1-4]' >&2; exit 2;; esac
+[[ $# -ge 2 && $# -le 3 && ${3:-2} =~ ^[1-4]$ && ! -e $2 ]] || exit 2
+lab=(python3 linux/lab.py)
+"${lab[@]}" ready
+mkdir -m700 -- "$2"
+run=$(realpath -- "$2")
+key=$(cat /proc/sys/kernel/random/uuid)
+pids=()
+cleanup() {
+  trap - EXIT INT TERM
+  for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || :; done
+  for pid in "${pids[@]}"; do wait "$pid" || :; done
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+for ((slot=1; slot<=${3:-2}; ++slot)); do
+  "${lab[@]}" worker "lab-$key-$slot" --seconds 43200 >"$run/worker-$slot.log" 2>&1 &
+  pids+=("$!")
+done
+# A failed submission may already have committed: do not retry it.
+"${lab[@]}" submit "$run/batch" "$1" | tee "$run/submit.log"
+"${lab[@]}" collect "$run/batch" --seconds 41400 | tee "$run/collect.log"
+"${lab[@]}" verify "$run/batch" >"$run/verified.tmp"
+mv "$run/verified.tmp" "$run/verified.json"
+cat "$run/verified.json"

@@ -4,7 +4,7 @@ Use a dedicated shared queue and fresh local state, not production CI. Requires
 main's Surreal-enabled `./ci` (passes the config path to systemd) and native.
 If `bench` isn't already integrated, **on the Linux build checkout only** run
 `git apply --check linux/bench.patch && git apply linux/bench.patch` before
-`cargo build --bin native`. Use the same `target/debug/native` everywhere.
+`cargo build --locked --bin native --features surreal-ws`. Use the same `target/debug/native` everywhere.
 The patch only adds fixed argv, not a submitted script. Workers need Python
 3.12+ with PBKDF2, `rustc -V`, cgroup v2 and a running user systemd manager;
 no worker Cargo/linker needed. Use absolute paths on the Linux filesystem.
@@ -61,3 +61,25 @@ execution: earlier attempts may expire or settle; `started` is host-local.
 Native hashes the merged log; compare its length and SHA-256 to local
 PBKDF2-HMAC-SHA256 output (2M iterations, hex plus newline). No remote log
 paths are opened. This checks queue receipts, not independent worker honesty.
+
+### Launch from the controller and disconnect
+
+Once the dedicated database and TCP mount are up, start the WSL slots as
+above. On Linux, with the private config exported and an active user manager:
+
+```sh
+systemd-run --user --working-directory="$PWD" --setenv=PATH="$PATH" \
+  --setenv=SAMSARA_SURREAL_CONFIG="$SAMSARA_SURREAL_CONFIG" \
+  --setenv=CI_STATE="${CI_STATE:-$PWD/.ci}" \
+  "$PWD/linux/lab-run" 1000 "$HOME/lab/night-01" 4
+```
+
+Use a fresh directory under an existing parent, and 1–4 local slots. The
+controller runs its own workers even if WSL is offline. See `worker-*.log`,
+`submit.log` and `collect.log` in that directory. Only `verified.json` means
+success. Recheck with `python3 linux/lab.py verify "$HOME/lab/night-01/batch"`.
+If interrupted after submission, restart workers and use `collect` on the
+existing batch. Never run a second submit for that batch. Local workers stop
+when the controller exits or after 12 hours. Remote workers use their own
+deadline. This does not install a service, wake sleeping hosts, maintain the
+network, or make the database highly available.
