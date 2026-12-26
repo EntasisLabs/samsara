@@ -43,12 +43,14 @@ and binary arguments belong to the trusted operator, not the project.
 
 For editor parity point Grapheme LSP's `GRAPHEME_AUTOMATION_DIR` to the same
 absolute catalog directory (see `vendor/automation/PROVENANCE.md`). SDK 1's
-shared authoring subset uses registered flat names, no imports. Samsara also
-accepts explicit named imports such as `import { node_test } from "automation/node"`.
-If present, import all and only used names, without aliases. These are checked
-against pinned package identities, never filesystem-resolved. **Import parity
-is outstanding**: the companion LSP at 28a8609 rejects imports. Use the shared
-fixture without them until the editor supports the same convention.
+shared authoring subset uses only flat operation names registered in the
+pinned catalog, e.g. `step python_test(framework: "unittest", discover: true)`.
+Both the planner and Grapheme LSP at `28a8609` reject imports (including
+named imports), extra declarations, empty pipelines, jobs without work,
+and mixing `step` with legacy `check` anywhere in a pipeline. The editor
+also recognizes legacy check-only pipelines and `rustci`; these belong to
+the native planner, not `universal`. DAG validation and worker admission
+remain host responsibilities.
 
 Operator JSON shape (placeholders; see `demo.py` for generation):
 
@@ -92,7 +94,7 @@ Binary digests are local evidence, not reproducible-build promises.
 `cargo fmt --all --check`, `cargo clippy --locked --offline --bin universal
 --bin samsara-worker -- -D warnings`, and `cargo test --locked --offline --lib
 --bins --test cli --test contracts --test dag --test storage --test universal`
-passed (60 passed, 3 ignored). The full test command additionally reached
+passed (61 passed, 3 ignored). The earlier full-suite run additionally reached
 `tests/onboarding.rs`: 1 passed, 3 failed with `registry inside Git checkout`
 because the checkout-only constraint required TMPDIR under this worktree.
 Those existing tests require a temporary registry outside Git. The production

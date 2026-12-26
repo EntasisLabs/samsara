@@ -1,36 +1,15 @@
 use super::*;
 use anyhow::bail;
 use grapheme_artifact::{MirExtensionItem as Item, MirExtensionSlotValue as Slot};
-use grapheme_compiler::{
-    self as compiler, SyntaxCatalog,
-    ast::{Definition, ImportKind},
-};
+use grapheme_compiler::{self as compiler, SyntaxCatalog, ast::Definition};
 
 pub fn plan(root: &Path, dir: &Path) -> Result<Plan> {
     let (source, text) = snapshot(root, None)?;
-    let lock = fs::read(dir.join("catalog.json"))?;
-    let catalog = automation::Catalog::resolve(&lock, |id| {
-        fs::read(dir.join(format!("{id}.json"))).map_err(|e| e.to_string())
-    })
-    .map_err(anyhow::Error::msg)?;
-    let mut ast = compiler::parse(&text)?;
+    let ast = compiler::parse(&text)?;
     ensure!(
-        matches!(ast.definitions.as_slice(), [Definition::Extension(_)]),
-        "expected one pipeline"
+        ast.imports.is_empty() && matches!(ast.definitions.as_slice(), [Definition::Extension(_)]),
+        "expected one CI declaration without imports"
     );
-    let mut imports = BTreeMap::new();
-    for import in std::mem::take(&mut ast.imports) {
-        ensure!(
-            matches!(import.kind, ImportKind::Named) && !import.items.is_empty(),
-            "expected named imports"
-        );
-        for item in import.items {
-            ensure!(
-                item.alias.is_none() && imports.insert(item.name, import.path.clone()).is_none(),
-                "aliases and duplicate imports not supported"
-            );
-        }
-    }
     let grammar =
         SyntaxCatalog::compile_source(include_str!("../../vendor/automation/samsara.gr"))?.catalog;
     let hir = compiler::hir::lower_from_ast(&ast)?;
@@ -42,6 +21,11 @@ pub fn plan(root: &Path, dir: &Path) -> Result<Plan> {
         pipeline.keyword == "pipeline" && !pipeline.items.is_empty(),
         "expected nonempty pipeline"
     );
+    let lock = fs::read(dir.join("catalog.json"))?;
+    let catalog = automation::Catalog::resolve(&lock, |id| {
+        fs::read(dir.join(format!("{id}.json"))).map_err(|e| e.to_string())
+    })
+    .map_err(anyhow::Error::msg)?;
     let mut plan = Plan {
         schema: 1,
         source,
@@ -51,7 +35,6 @@ pub fn plan(root: &Path, dir: &Path) -> Result<Plan> {
         conditions: BTreeMap::new(),
         steps: BTreeMap::new(),
     };
-    let mut used = BTreeSet::new();
     for item in &pipeline.items {
         let Item::Clause {
             slots, children, ..
@@ -87,14 +70,6 @@ pub fn plan(root: &Path, dir: &Path) -> Result<Plan> {
                     let step = catalog
                         .lower(&call.call, &call.args)
                         .map_err(anyhow::Error::msg)?;
-                    if !imports.is_empty() {
-                        ensure!(
-                            imports.get(&step.operation)
-                                == Some(&format!("automation/{}", step.package)),
-                            "operation not imported"
-                        );
-                        used.insert(step.operation.clone());
-                    }
                     steps.push(step);
                 }
                 _ => bail!("unsupported clause {clause}"),
@@ -104,7 +79,6 @@ pub fn plan(root: &Path, dir: &Path) -> Result<Plan> {
         plan.jobs.push(job);
         plan.steps.insert(id, steps);
     }
-    ensure!(used.len() == imports.len(), "unused import");
     plan.schedule()?;
     Ok(plan)
 }

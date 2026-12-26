@@ -1,6 +1,7 @@
 Error: python_test: 'discover' expects Bool
 Error: type error: duplicate named call argument 'discover'
 Error: python_test: unknown argument 'typo'
+Error: expected one CI declaration without imports
 plan 2234e2f9aed9e62df7f70159da1b3850f1d88e13502587ff3aadfb90c436b12a {"schema":1,"source":"dc1f98422d4c6a3ef7c9460fc6652cce532c2202f9f47f13822861078c4597e3","workflow":"fb70692fb38c2d0bd319027715a2a546e4fefc6bc40b93300efec561add15688","catalog":"ac1ffbdf3ed944c918498d6b920d99d562e9db0d14b0a6c4d3e6f10731eb70ef","jobs":[{"id":"python","needs":[],"max_attempts":1},{"id":"node","needs":[],"max_attempts":1}],"conditions":{},"steps":{"node":[{"package":"node","version":"1.0.0","sha256":"efee253ad945acbdc4437fa42b87bacfc8a0847627ee54138b2c4b025def0743","operation":"node_test","tool":"node","argv":["node","--test"]}],"python":[{"package":"python","version":"1.0.0","sha256":"ace4bab0c8083c2472bb7a21603097e3a5680e6d623ea85f60b0d5d8986b380a","operation":"python_test","tool":"python3","argv":["python3","-m","unittest","discover"]}]}}
 WaitingForCompatibleWorker {"jobs":{},"cancelled":false}
 node #1 -> slot2
@@ -12,7 +13,7 @@ slot1 2234e2f9aed9e62df7f70159da1b3850f1d88e13502587ff3aadfb90c436b12a 4f00ea2ad
 Ran 1 test in 0.000s
 
 OK
- ✔ Node test passed without Rust (0.269333ms)
+ ✔ Node test passed without Rust (0.310667ms)
 ℹ tests 1
 ℹ suites 0
 ℹ pass 1
@@ -20,12 +21,12 @@ OK
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 34.343125
+ℹ duration_ms 36.6245
 Python unittest passed without Rust
 {"jobs":{"node":{"Finished":[1,"Succeeded"]},"python":{"Finished":[1,"Succeeded"]}},"cancelled":false}
 
-freeze {'universal': 'fe263e73a15ee52ba60e196efd4f1e3fbe98c0a7447d8bf8f91f4add5eca2d24', 'samsara-worker': '5dc6bfb40b612cdc3a2828349d7f0ac38af1b9b85529db5a7c45e54328145df6', 'samsara.gr': '21537bd70fafb886c085b3d7f4700e38cfe0d46c0d977dc82e9fe639f1be658c'}
+freeze {'universal': '0c39470efb5517f02f0e6ecec206730c5cea391fc8974b70df2b7e37e681728a', 'samsara-worker': 'c8ab79c743dd287826531823bb896ac78d9298f5b58077cd66a948ba52644854', 'samsara.gr': '21537bd70fafb886c085b3d7f4700e38cfe0d46c0d977dc82e9fe639f1be658c'}
 plan 0b23efe3fa8c9ab29a5aa6725bf9936067d855350455057947bb9d2469e39822 {"schema":1,"source":"275106acf5269a4d6729e1d536e6645aaa0f907f666f1958d7e319bf927188cd","workflow":"f4e7d2349acc42871149db1514c95b1548821fc375b0f32074e89cc529ed1afa","catalog":"99b09931e71f33774b81032703d6f4cf0fad4a46a13915f3203d3fdb13b4f228","jobs":[{"id":"go","needs":[],"max_attempts":1}],"conditions":{},"steps":{"go":[{"package":"go","version":"1.0.0","sha256":"866778856385ba847eac36b53a0f2a69a90114161506d44fbd1ce0b537acd319","operation":"go_test","tool":"go","argv":["go","test","-v","proof_test.go"]}]}}
 Go WaitingForCompatibleWorker {"jobs":{},"cancelled":false}
 No installed Go; real Go execution SKIPPED
-after {'universal': 'fe263e73a15ee52ba60e196efd4f1e3fbe98c0a7447d8bf8f91f4add5eca2d24', 'samsara-worker': '5dc6bfb40b612cdc3a2828349d7f0ac38af1b9b85529db5a7c45e54328145df6', 'samsara.gr': '21537bd70fafb886c085b3d7f4700e38cfe0d46c0d977dc82e9fe639f1be658c'}
+after {'universal': '0c39470efb5517f02f0e6ecec206730c5cea391fc8974b70df2b7e37e681728a', 'samsara-worker': 'c8ab79c743dd287826531823bb896ac78d9298f5b58077cd66a948ba52644854', 'samsara.gr': '21537bd70fafb886c085b3d7f4700e38cfe0d46c0d977dc82e9fe639f1be658c'}

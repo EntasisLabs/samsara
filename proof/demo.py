@@ -60,8 +60,12 @@ def demo(tmp):
         print(invoke('plan', src, cat, code=1).stderr.decode().strip())
     imports = ('import { python_test } from "automation/python"\n'
                'import { node_test } from "automation/node"\n')
+    workflow.write_text(text.replace('python_test(', 'python::test('))
+    invoke('plan', src, cat, code=1)
     workflow.write_text(imports + text)
-    imported = invoke('plan', src, cat).stdout
+    error = invoke('plan', src, cat, code=1).stderr
+    assert b'expected one CI declaration without imports' in error
+    print(error.decode().strip())
     workflow.write_text(imports.replace('automation/node', '../node') + text)
     invoke('plan', src, cat, code=1)
     workflow.write_text(text)
@@ -75,7 +79,6 @@ def demo(tmp):
     assert b'sha256 mismatch' in invoke('plan', src, cat, code=1).stderr
     pkg.write_bytes(original)
     steps = compile_plan()
-    assert json.loads(imported)['steps'] == steps
     assert steps['python'][0]['argv'] == ['python3', '-m', 'unittest', 'discover']
     assert steps['node'][0]['argv'] == ['node', '--test']
     grants = dict(plan_sha256=sha(plan), allow=[], workers={})
