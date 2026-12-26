@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+out=${1:?usage: build OUTPUT.html or --web}
+if [ "$out" != --web ]; then
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/samsara.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  # Only stamp reviewed fixtures; never splice arbitrary JSON into Grapheme source.
+  jq -sr --rawfile view "$here/offline.gr" '
+    def token: if type == "string" and test("^[A-Za-z0-9_.-]+$") then . else error("unexpected identifier") end;
+    def rows: [(.progress.history[] |
+      "\(.attempt.id|token)  #\(.attempt.number|tostring|token)  ·  \(.state|token)  ·  \(.worker|token)" +
+      ([.steps[] | "  ·  \(.check|token) exit \(.exit // "unavailable"|tostring|token) / \(.elapsed_ms|tostring|token) ms"] | join(""))),
+      (.progress.skipped[] | "\(.|token)  ·  Skipped")];
+    "\(length) runs    /    \([.[].progress.history[]]|length) check attempts    /    \([.[].progress.skipped[]]|length) skipped checks" as $summary |
+    map("{ id: \(.id|token|@json), result: \(.state|token|@json), rows: \(rows|@json) }") as $cards |
+    $view | sub("No snapshots"; $summary) | sub("= \\[\\]"; "= [\($cards|join(",\n"))]")
+  ' "$here"/../samples/*.json > "$tmp/history.gr"
+  "${GRAPHEME_UI:-grapheme-ui}" html "$tmp/history.gr" --title 'Samsara · Run history' --out "$out"
+  exit 0
+fi
+
+bindgen=${WASM_BINDGEN:-wasm-bindgen}
+if [ "$("$bindgen" --version)" != 'wasm-bindgen 0.2.130' ]; then
+  echo 'Install wasm-bindgen-cli 0.2.130 or set WASM_BINDGEN to its executable' >&2
+  exit 1
+fi
+target="$here/../../target/history"
+cache="$target/runtime-cache"
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$HOME=/local" \
+  cargo build --locked -j 4 --release --target wasm32-unknown-unknown \
+  --manifest-path "$here/web/Cargo.toml" --target-dir "$cache"
+mkdir -p "$target/runtime-site"
+"$bindgen" --target web --no-typescript --out-dir "$target/runtime-site" \
+  "$cache/wasm32-unknown-unknown/release/samsara_history.wasm"
+cargo build --locked -j 4 --release --manifest-path "$here/server/Cargo.toml" --target-dir "$cache"
+cp "$cache/release/history-server" "$target/history-server"
+echo "Built $target/history-server"

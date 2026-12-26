@@ -1,0 +1,43 @@
+struct JobNode {
+  id: String
+  attempt: String
+  tint: String
+}
+
+struct Stage {
+  keyId: String
+  jobs: [JobNode]
+}
+
+state History {
+  stages: [Stage] = []
+}
+
+mutation Refresh($columns: [Stage]) on History {
+  apply { stages: $columns }
+}
+
+// Keep the status well and retry number aligned with the native controls.
+// The controls own the name and outcome even if GPU presentation is lost.
+view RunHistory on History {
+  page: Row {
+    style { width: fill, height: fill, align: center, fill: "#101315", gap: 84 }
+    for stage in $stages key stage.keyId {
+      Column {
+        style { width: 168, gap: 20 }
+        for job in stage.jobs key job.id {
+          Row {
+            style { width: 168, height: 72, align: center, fill: "#1b2024", radius: 9, padding: 12 }
+            Column { style { width: 30, height: 30, fill: job.tint, radius: 15 } }
+            Spacer {}
+            Text(content: job.attempt) {
+              style { size: 12, color: "#b3bdc5", weight: semibold, padding: 0 }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+glyph Dashboard on History { RunHistory }

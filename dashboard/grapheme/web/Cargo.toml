@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "samsara-history"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+grapheme-ui = { path = "../../../../entasis/grapheme-ui/crates/grapheme-ui", default-features = false, features = ["compiler"] }
+rndr_core = "=0.9.1"
+rndr_render = { version = "=0.9.1", default-features = false, features = ["parley", "webgl"] }
+wasm-bindgen = "=0.2.130"
+console_error_panic_hook = "0.1"
+serde_json = "1"

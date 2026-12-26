@@ -1,0 +1,44 @@
+struct RunCard {
+  id: String
+  result: String
+  rows: [String]
+}
+
+state History {
+  summary: String = "No snapshots"
+  runs: [RunCard] = []
+}
+
+mutation Refresh($caption: String, $cards: [RunCard]) on History {
+  apply { summary: $caption, runs: $cards }
+}
+
+view RunHistory on History {
+  page: Column {
+    style { width: fill, align: stretch, fill: "#101922", padding: 28, gap: 18 }
+    Text(content: "SAMSARA    /    CI     +     OFFLINE SNAPSHOT", role: "overline") {
+      style { color: "#75e7c2" }
+    }
+    Text(content: "Run history", role: "title") {
+      style { color: "#f3f7fa", size: 34, weight: bold }
+    }
+    Text(content: $summary) { style { color: "#bbcad9" } }
+    for run in $runs key run.id {
+      Column {
+        style { fill: "#1c2b39", radius: 12, padding: 20, gap: 12, align: stretch }
+        Row {
+          style { gap: 16, align: center }
+          Text(content: run.id) { style { size: 20, weight: bold, color: "#ffffff" } }
+          Text(content: run.result) {
+            style { weight: semibold, color: if run.result == "Succeeded" then "#75e7c2" else "#ffbf84" }
+          }
+        }
+        for entry in run.rows key entry {
+          Text(content: entry, role: "code") { style { color: "#d4e2ef" } }
+        }
+      }
+    }
+  }
+}
+
+glyph Dashboard on History { RunHistory }
