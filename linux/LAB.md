@@ -1,7 +1,10 @@
 # Unattended bench (Linux / systemd WSL)
 
-Use a dedicated shared queue and fresh local state, not production CI. Requires
-main's Surreal-enabled `./ci` (passes the config path to systemd) and native.
+Use a dedicated shared queue and fresh local state, not production CI. See the
+[store configuration](../README.md#optional-surrealdb-job-store-experimental)
+for the JSON format and tunnel precautions. Save the config as `$HOME/lab/queue.json`
+on each host, pointing both hosts at the same database. Use the `./ci` wrapper
+from this checkout so systemd workers receive the config path.
 If `bench` isn't already integrated, **on the Linux build checkout only** run
 `git apply --check linux/bench.patch && git apply linux/bench.patch` before
 `cargo build --locked --bin native --features surreal-ws`. Use the same `target/debug/native` everywhere.
@@ -61,6 +64,18 @@ execution: earlier attempts may expire or settle; `started` is host-local.
 Native hashes the merged log; compare its length and SHA-256 to local
 PBKDF2-HMAC-SHA256 output (2M iterations, hex plus newline). No remote log
 paths are opened. This checks queue receipts, not independent worker honesty.
+
+### First run: 10 jobs
+
+On the Linux controller, export the variables above and run this instead of
+starting local workers manually. The launcher starts two local slots. Workers
+on WSL can join the same queue using the worker command above.
+
+```sh
+linux/lab-run 10 "$HOME/lab/trial-01" 2
+```
+
+Check `trial-01/verified.json` before scaling up. Use a new directory for each batch.
 
 ### Launch from the controller and disconnect
 

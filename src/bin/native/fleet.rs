@@ -496,7 +496,7 @@ impl Fleet {
         ensure!(fresh == g, "pinned plan drift");
         let publisher = evidence::Publisher::new(&g, &pin, &c.job_id)?;
         let hash = identity(&g)?;
-        let rt = StasisRuntime::sqlite_file("jobs.db").await?;
+        let rt = crate::store::open().await?;
         let job = rt
             .attach_job::<Graph>(&c.job_id)
             .await?
@@ -642,7 +642,7 @@ fn fixture_agent() -> Result<()> {
 #[tokio::test]
 #[ignore = "private subprocess for linux/fleet-verify"]
 async fn fixture_coordinator() -> Result<()> {
-    let rt = StasisRuntime::sqlite_file("jobs.db").await?;
+    let rt = crate::store::open().await?;
     let hosts = env::var("FLEET_NODES")?
         .split(',')
         .map(String::from)

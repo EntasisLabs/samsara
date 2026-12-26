@@ -46,9 +46,34 @@ cargo build --locked
 
 This prints the source, compiled representation and planned commands for a built-in single-job example. It does not submit work. Use `graph-submit` for repository workflows, not `plan` or the offline JSON validator.
 
+## Optional SurrealDB job store (experimental)
+
+SQLite (`jobs.db`) remains the default. For Stasis over WebSocket, save this JSON outside the checkout as `$HOME/.config/samsara/store.json`:
+
+```json
+{"endpoint":"ws://127.0.0.1:8000","namespace":"samsara","database":"lab"}
+```
+
+```sh
+cargo build --locked --bin native --features surreal-ws
+export SAMSARA_SURREAL_CONFIG="$HOME/.config/samsara/store.json"
+```
+
+Use the same settings for every submitter, coordinator, queue worker and status command. `./ci` passes the absolute config path to systemd workers, not fleet agents. Invalid configuration or connection failure does not select SQLite. Unset the variable to switch back; no jobs are migrated. Evidence and checkouts remain local.
+
+`ws://` is unencrypted. Use loopback or an encrypted tunnel to a dedicated instance. For Stasis root authentication add an `auth` object with `username` and `password` strings; restrict the file to mode 0600. Same-user build code can read it, so never use shared or production credentials.
+
+### Distributed benchmark: Linux and Windows via WSL
+
+The [lab guide](linux/LAB.md) shows how to run a fixed CPU workload against a shared queue and check each winning result against a local baseline. Start with 10 jobs before scaling to 100 or 1,000. The benchmark requires the opt-in `bench` patch in the guide.
+
+In one lab series, **1,150 jobs produced 1,150 verified results**. The queue recovered after a worker was killed, the network tunnel disconnected and the test database restarted. One job needed a second attempt.
+
+The largest batch took **12 minutes 20 seconds** including verification. Linux finished 988 jobs and WSL finished 12. This demonstrates recovery, not balanced scheduling or a speedup over one host. The tests did not cover overnight operation or host reboots.
+
 ## Operating limits
 
-Samsara is an early-stage, self-hosted engine. Live workers use Linux user systemd and cgroup v2. The tested fleet topology is multiple processes on one host. The local SQLite database is not a shared multi-host queue.
+Samsara is an early-stage, self-hosted engine. Live workers use Linux user systemd and cgroup v2. The graph fleet has been tested with multiple processes on one host. The multi-host test above covered the benchmark queue, not distributed repository builds. The local SQLite database is not a shared multi-host queue.
 
 **Run trusted, secret-free code only.** Cargo build scripts and tests execute as the worker user. Resource limits are not a sandbox for public pull requests. Logs may contain sensitive data. Read the [security model](SECURITY.md) before running a worker.
 

@@ -1,5 +1,7 @@
 # Samsara · offline run history
 
+This dashboard renders graph history, not a live queue. When reading a stopped database, `demo` uses a private SQLite copy even if `SAMSARA_SURREAL_CONFIG` is set. For distributed benchmark results, check `verified.json` as described in the [lab guide](../linux/LAB.md).
+
 From the repo root, Python 3.11+ standard library, POSIX shell, no server:
 
 ```sh

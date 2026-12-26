@@ -219,7 +219,7 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
     let pin = registry.pin(&graph.repo, &graph.commit)?;
     let (fresh, plan, dag) = compile(&pin, graph.limit)?;
     ensure!(fresh == graph, "pinned plan drift");
-    let rt = StasisRuntime::sqlite_file("jobs.db").await?;
+    let rt = crate::store::open().await?;
     let job = rt
         .attach_job::<Graph>(&c.job_id)
         .await?
@@ -415,7 +415,7 @@ fn spawn_step(index: usize, record: &mut Record, step: &planner::PlannedStep) ->
 #[tokio::test]
 #[ignore = "subprocess worker for linux/graph-verify --local"]
 async fn fixture_worker() -> Result<()> {
-    let rt = StasisRuntime::sqlite_file("jobs.db").await?;
+    let rt = crate::store::open().await?;
     let worker = env::var("GRAPH_TEST_WORKER")?;
     rt.register_consumer(Runner(worker.clone()))?;
     rt.process_once("graphs", &worker).await?;

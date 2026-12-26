@@ -5,6 +5,8 @@ mod graph;
 mod planner;
 #[path = "native/source.rs"]
 mod source;
+#[path = "native/store.rs"]
+mod store;
 use anyhow::{Result as Fallible, ensure};
 use ci::TerminalState::*;
 use rust_ci_engine::{
@@ -326,7 +328,7 @@ async fn main() -> Fallible<()> {
         println!("{}", serde_json::to_string_pretty(&plan)?);
         return Ok(());
     }
-    let rt = StasisRuntime::sqlite_file("jobs.db").await?;
+    let rt = crate::store::open().await?;
     if a.get(1).is_some_and(|op| op.starts_with("graph-")) {
         return graph::cli(&rt, &a[1..]).await;
     }

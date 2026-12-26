@@ -139,13 +139,14 @@ class Dashboard(unittest.TestCase):
             ci.write_text('''#!/bin/sh
 set -eu
 test "$1" = graph-status
+test -z "${SAMSARA_SURREAL_CONFIG+x}"
 test "$(cat "$CI_STATE/jobs.db")" = original
 echo touched > "$CI_STATE/jobs.db"
 cat "dashboard/samples/$2.json"
 ''')
             ci.chmod(0o700)
             demo = root / 'dashboard/demo'
-            actual = subprocess.check_output([demo, root, 'job-1'], text=True)
+            actual = subprocess.check_output(['env', 'SAMSARA_SURREAL_CONFIG=/unused', demo, root, 'job-1'], text=True)
             self.assertEqual(actual, render([project(self.raw)]) + '\n')
             self.assertEqual(db.read_text(), 'original')
             self.assertEqual(list(root.glob('*.json')), [])
