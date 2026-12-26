@@ -1,0 +1,5 @@
+pipeline CI {
+    job "go" {
+        step go_test()
+    }
+}

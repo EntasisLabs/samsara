@@ -103,6 +103,34 @@ def demo(tmp):
         name: {'Finished': [1, 'Succeeded']} for name in ('python', 'node')}
     frozen = {p.name: sha(p) for p in (COORD, WORKER, VENDOR / 'samsara.gr')}
     print('freeze', frozen)
+    # Only now expose the new workflow, package and independent host grant.
+    extra = ROOT / 'proof/go'
+    shutil.copyfile(extra / 'ci.gr', workflow)
+    shutil.copyfile(extra / 'proof_test.go', src / 'proof_test.go')
+    invoke('plan', src, cat, code=1)
+    shutil.copyfile(extra / 'go.json', cat / 'go.json')
+    lock = cat / 'catalog.json'
+    pins = json.loads(lock.read_bytes())
+    pins['packages'].append(dict(id='go', version='1.0.0', sha256=sha(cat / 'go.json')))
+    lock.write_text(json.dumps(pins))
+    steps = compile_plan()
+    assert steps['go'][0]['argv'] == ['go', 'test', '-v', 'proof_test.go']
+    grants['plan_sha256'] = sha(plan)
+    assert b'operation denied' in run('go-denied', grants, 1).stderr
+    grants['allow'] = ['go/go_test']
+    waiting = run('go-wait', grants, 3)
+    assert json.loads(waiting.stdout)['jobs'] == {}
+    print('Go', waiting.stderr.decode().strip(), waiting.stdout.decode().strip())
+    if go := shutil.which('go'):
+        grants['workers'] = {'slot3': slot('go', go)}
+        result = run('go-actual', grants)
+        assert b'--- PASS: TestFrozenWorker' in result.stdout
+        print(result.stderr.decode(), result.stdout.decode())
+    else:
+        print('No installed Go; real Go execution SKIPPED')
+    after = {p.name: sha(p) for p in (COORD, WORKER, VENDOR / 'samsara.gr')}
+    assert frozen == after
+    print('after', after)
     print('artifacts', tmp)
 
 
