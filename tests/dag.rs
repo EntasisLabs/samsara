@@ -179,3 +179,31 @@ fn rejects_impossible_snapshots() {
         assert!(plan.finish(&snapshot, &attempt(id, 1), Succeeded).is_err());
     }
 }
+
+#[test]
+fn waiting_does_not_block_other_jobs_or_burn_retries() {
+    let plan = Plan::new([
+        Job {
+            max_attempts: 2,
+            ..job("a", &[])
+        },
+        job("b", &[]),
+    ])
+    .unwrap();
+    let d = plan
+        .decide_matching(&Snapshot::default(), 1, |id| id == "b")
+        .unwrap();
+    assert_eq!(d.ready, [attempt("b", 1)]);
+    assert!(!d.next.jobs.contains_key("a"));
+    let done = plan.finish(&d.next, &d.ready[0], Succeeded).unwrap();
+    let waiting = plan.decide_matching(&done, 1, |_| false).unwrap();
+    assert!(!waiting.complete);
+    assert_eq!(waiting.next, done);
+    let d = plan.decide(&done, 1).unwrap();
+    let failed = plan.finish(&d.next, &attempt("a", 1), Failed).unwrap();
+    assert_eq!(
+        plan.decide_matching(&failed, 1, |_| false).unwrap().next,
+        failed
+    );
+    assert_eq!(plan.decide(&failed, 1).unwrap().ready, [attempt("a", 2)]);
+}

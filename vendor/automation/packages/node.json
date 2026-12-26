@@ -1,0 +1,6 @@
+{
+  "sdk": 1, "id": "node", "version": "1.0.0",
+  "operations": [{
+    "name": "node_test", "tool": "node", "parameters": [], "args": ["--test"]
+  }]
+}

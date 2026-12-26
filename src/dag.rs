@@ -242,6 +242,17 @@ impl Plan {
     /// Set the durable cancellation flag monotonically to suppress all new
     /// work (including retries) and request cancellation of running attempts.
     pub fn decide(&self, snapshot: &Snapshot, limit: usize) -> CiResult<Decision> {
+        self.decide_matching(snapshot, limit, |_| true)
+    }
+
+    /// Reserve a compatible slot before spending an attempt. The closure runs
+    /// only for launchable jobs; keep reservations local to this decision.
+    pub fn decide_matching(
+        &self,
+        snapshot: &Snapshot,
+        limit: usize,
+        mut reserve: impl FnMut(&str) -> bool,
+    ) -> CiResult<Decision> {
         let gates = self.evaluate(snapshot)?;
         let running = snapshot
             .jobs
@@ -281,7 +292,7 @@ impl Plan {
                 continue;
             }
             decision.complete = false;
-            if decision.ready.len() < slots && gates[id.as_str()] == Gate::Open {
+            if decision.ready.len() < slots && gates[id.as_str()] == Gate::Open && reserve(id) {
                 decision.ready.push(Attempt {
                     id: id.clone(),
                     number,

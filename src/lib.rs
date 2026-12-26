@@ -10,3 +10,5 @@ pub mod storage;
 pub mod validation;
 
 pub type CiResult<T> = Result<T, String>;
+#[cfg(unix)]
+pub mod universal;

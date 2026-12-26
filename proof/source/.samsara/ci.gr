@@ -1,0 +1,8 @@
+pipeline CI {
+    job "python" {
+        step python_test(framework: "unittest", discover: true)
+    }
+    job "node" {
+        step node_test()
+    }
+}

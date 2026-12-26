@@ -1,0 +1,15 @@
+{
+  "sdk": 1,
+  "packages": [
+    {
+      "id": "python",
+      "version": "1.0.0",
+      "sha256": "ace4bab0c8083c2472bb7a21603097e3a5680e6d623ea85f60b0d5d8986b380a"
+    },
+    {
+      "id": "node",
+      "version": "1.0.0",
+      "sha256": "efee253ad945acbdc4437fa42b87bacfc8a0847627ee54138b2c4b025def0743"
+    }
+  ]
+}

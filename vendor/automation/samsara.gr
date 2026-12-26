@@ -1,0 +1,17 @@
+syntax pipeline {
+    clause job <name: String> block Job
+    unique (name)
+}
+block Job {
+    clause needs <dependency: String>
+    clause when <outcome: success | failure | always>
+    at_most_one when
+    clause max_attempts <count: Int(1..=10)>
+    at_most_one max_attempts
+    clause step <operation: Call>
+    clause check <task: lint_core | lint_sim | test_core | test_sim | lint | test | fmt | clippy>
+}
+syntax rustci {
+    clause suite <profile: stasis | workspace | rust>
+    at_most_one suite
+}

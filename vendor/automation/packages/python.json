@@ -1,0 +1,11 @@
+{
+  "sdk": 1, "id": "python", "version": "1.0.0",
+  "operations": [{
+    "name": "python_test", "tool": "python3",
+    "parameters": [
+      {"name": "framework", "type": "enum", "choices": ["unittest"]},
+      {"name": "discover", "type": "bool", "default": false}
+    ],
+    "args": ["-m", "unittest", {"if_true": "discover", "arg": "discover"}]
+  }]
+}
