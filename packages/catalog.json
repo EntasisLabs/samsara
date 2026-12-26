@@ -1,0 +1,30 @@
+{
+  "sdk": 1,
+  "packages": [
+    {
+      "id": "rust",
+      "version": "1.0.0",
+      "sha256": "eba98b91f5821f78442e48e18713a1096c8cb8f1f20c06f3049eedb6522380d3"
+    },
+    {
+      "id": "python",
+      "version": "1.0.0",
+      "sha256": "ace4bab0c8083c2472bb7a21603097e3a5680e6d623ea85f60b0d5d8986b380a"
+    },
+    {
+      "id": "node",
+      "version": "1.1.0",
+      "sha256": "abf570e7e34b9d6b987c25b0eb8451b66e04d121942622addf05c895ee77cbdf"
+    },
+    {
+      "id": "go",
+      "version": "1.1.0",
+      "sha256": "3744aee9dea0582c33162fb1fb4664cd1a6a17a6c0cca70183be8028a21edf7d"
+    },
+    {
+      "id": "zig",
+      "version": "1.0.0",
+      "sha256": "6d14651bfb9e4c2ac7857c4080054b8892e9a5eec630b84ebfbbed50f3de38a9"
+    }
+  ]
+}

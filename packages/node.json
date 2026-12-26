@@ -1,0 +1,8 @@
+{
+  "sdk": 1, "id": "node", "version": "1.1.0",
+  "operations": [{
+    "name": "node_test", "tool": "node",
+    "parameters": [{"name": "tap", "type": "bool", "default": false}],
+    "args": ["--test", {"if_true": "tap", "arg": "--test-reporter=tap"}]
+  }]
+}

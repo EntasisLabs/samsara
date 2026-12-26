@@ -1,0 +1,17 @@
+pipeline CI {
+    job "python" {
+        step python_test(framework: "unittest", discover: true)
+    }
+    job "node" {
+        step node_test(tap: true)
+    }
+    job "rust" {
+        step rust_test(locked: true, offline: true)
+    }
+    job "go" {
+        step go_test(verbose: true)
+    }
+    job "zig" {
+        step zig_test(root: "zig/root.zig")
+    }
+}
