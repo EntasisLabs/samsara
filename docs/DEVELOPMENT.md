@@ -20,3 +20,27 @@ Use `--offline` after dependencies are cached. The `./ci` wrapper expects `targe
 ## Contributing
 
 Describe the behavior change and failure case in your pull request. Add a regression test and include commands, platform and results. For changes to approval, retries or evidence, test rejection and recovery as well as success. Keep generated state, local dependency overrides, credentials and raw logs out of commits. Report vulnerabilities [privately](../SECURITY.md).
+
+## VS Code: highlighting and completion
+
+Install the Grapheme VS Code extension and open the folder containing `grapheme.toml`. Samsara itself and the [mounted `rustci` template](LINUX.md#grapheme-ci-capability-rfc-0021) already include it. For another project, run one of these from the Samsara checkout (Python 3.11+, no Rust build):
+
+```sh
+./ci editor-setup ../my-project                          # existing ci.gr
+./ci editor-setup ../new-project --template rustworkspace # also create a pipeline
+```
+
+Commit `grapheme.toml` and `samsara-syntax.gr` alongside `ci.gr`. Setup never replaces files. If you already have a config, add `syntax = "samsara-syntax.gr"` under `[project]` and rerun. If you need another syntax, use a separate workflow folder instead.
+
+Open `ci.gr` and trigger suggestions after `check ` inside a job. Restart the Grapheme language server if the file was already open. LSP 0.16.0 may incorrectly report “program contains no executable definitions” for workflow-only files.
+
+## Build and preview
+
+Use Rust 1.95+, Cargo, Bash, Git and a native build toolchain. The first build fetches pinned dependencies. The Grapheme compiler is embedded.
+
+```sh
+cargo build --locked
+./ci plan stasis workflows/short.gr
+```
+
+This prints the source, compiled representation and planned commands for a built-in single-job example. It does not submit work. Use `graph-submit` for repository workflows, not `plan` or the offline JSON validator.

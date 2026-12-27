@@ -1,7 +1,7 @@
 # Unattended bench (Linux / systemd WSL)
 
 Use a dedicated shared queue and fresh local state, not production CI. See the
-[store configuration](../README.md#optional-surrealdb-job-store-experimental)
+[store configuration](../docs/STORAGE.md#optional-surrealdb-job-store-experimental)
 for the JSON format and tunnel precautions. Save the config as `$HOME/lab/queue.json`
 on each host, pointing both hosts at the same database. Use the `./ci` wrapper
 from this checkout so systemd workers receive the config path.

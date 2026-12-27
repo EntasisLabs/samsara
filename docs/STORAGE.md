@@ -135,3 +135,28 @@ and evict oldest mtime first, filename breaking ties. Reads don't refresh age.
 No TTL, active-run pinning or permanent replay ledger: size for concurrent runs
 and archive separately if needed. Reserve space for one extra staged record,
 filesystem overhead and caller buffers; enforce physical limits with OS quotas.
+
+## Optional SurrealDB job store (experimental)
+
+SQLite (`jobs.db`) remains the default. For Stasis over WebSocket, save this JSON outside the checkout as `$HOME/.config/samsara/store.json`:
+
+```json
+{"endpoint":"ws://127.0.0.1:8000","namespace":"samsara","database":"lab"}
+```
+
+```sh
+cargo build --locked --bin native --features surreal-ws
+export SAMSARA_SURREAL_CONFIG="$HOME/.config/samsara/store.json"
+```
+
+Use the same settings for every submitter, coordinator, queue worker and status command. `./ci` passes the absolute config path to systemd workers, not fleet agents. Invalid configuration or connection failure does not select SQLite. Unset the variable to switch back; no jobs are migrated. Evidence and checkouts remain local.
+
+`ws://` is unencrypted. Use loopback or an encrypted tunnel to a dedicated instance. For Stasis root authentication add an `auth` object with `username` and `password` strings; restrict the file to mode 0600. Same-user build code can read it, so never use shared or production credentials.
+
+### Distributed benchmark: Linux and Windows via WSL
+
+The [lab guide](../linux/LAB.md) shows how to run a fixed CPU workload against a shared queue and check each winning result against a local baseline. Start with 10 jobs before scaling to 100 or 1,000. The benchmark requires the opt-in `bench` patch in the guide.
+
+In one lab series, **1,150 jobs produced 1,150 verified results**. The queue recovered after a worker was killed, the network tunnel disconnected and the test database restarted. One job needed a second attempt.
+
+The largest batch took **12 minutes 20 seconds** including verification. Linux finished 988 jobs and WSL finished 12. This demonstrates recovery, not balanced scheduling or a speedup over one host. The tests did not cover overnight operation or host reboots.

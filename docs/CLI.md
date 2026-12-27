@@ -81,3 +81,46 @@ private diagnosis. Use an external deadline for commands other than `wait`.
 After the debug build, run `python3 -I tests/cli-smoke.py` and
 `bash tests/skill-smoke.sh` to check the installed and checkout interfaces
 with temporary SQLite state, no workers required.
+
+## Quickstart: inspect CI from an agent
+
+**No shell access needed.** MCP clients can use the same
+[stdio adapter](../mcp/README.md). On the trusted coordinator, [install the matching
+pair](INSTALL.md) with `--with-mcp` or extract the private archive. Configure
+the client's `samsara` server to launch this command with separate arguments:
+
+```sh
+python3 -I "$prefix/share/samsara/mcp/samsara_mcp.py" \
+  --cli "$prefix/bin/samsara" --state "$CI_STATE"
+```
+
+Use canonical absolute paths and an existing private (0700) coordinator directory
+containing `jobs.db`. Keep SQLite local even when workers are remote. Do not set
+`SAMSARA_SURREAL_CONFIG`. Only connect clients trusted to inspect any run there.
+
+Call `samsara_status` with `{"run_id":"job-1","include_failures":true}` (replace
+`job-1` with a real ID). Only `Succeeded` is green. The last check and exit code
+help locate a failure, not prove its cause. Submit and cancel each require separate,
+one-attempt approvals. For Medousa see the [Grapheme query](../mcp/status.gr);
+registration and gateway policy are operator responsibilities.
+
+**No existing store?** [Run the integration test](VERIFICATION.md#shared-mcp-and-dogfood)
+to see a failed Cargo test and a corrected run through MCP, without fleet access.
+Or follow [First graph](FIRST-RUN.md) to configure a coordinator.
+
+### Shell alternative: portable skill or [JSON CLI](CLI.md)
+
+[**samsara-ci**](../skills/samsara-ci/SKILL.md) is a portable Agent Skill. From a trusted Samsara checkout, copy the whole folder into your client's skill directory (example for clients that scan `.agents/skills`):
+
+```bash
+mkdir -p "$HOME/.agents/skills"
+cp -R -i skills/samsara-ci "$HOME/.agents/skills/"
+```
+
+Reload skills in your client. For a shell agent without skill discovery, point it directly at `skills/samsara-ci/SKILL.md`. Try a saved failure offline with Python 3.11+:
+
+```bash
+python3 -I skills/samsara-ci/scripts/summary.py < dashboard/samples/job-3.json
+```
+
+For live use, [install the matching pair](INSTALL.md) and [configure the coordinator](FIRST-RUN.md). Put the trusted prefix’s `bin` first on `PATH` and set `CI_STATE` to the operator-provided absolute private state directory. `SAMSARA_HOME` is for checkout fallback. Only grant shell access to trusted agents: the skill is guidance, not an access boundary.
