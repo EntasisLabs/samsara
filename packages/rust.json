@@ -1,0 +1,11 @@
+{
+  "sdk": 1, "id": "rust", "version": "1.0.0",
+  "operations": [{
+    "name": "rust_test", "tool": "cargo",
+    "parameters": [
+      {"name": "locked", "type": "bool", "default": false},
+      {"name": "offline", "type": "bool", "default": false}
+    ],
+    "args": ["test", {"if_true": "locked", "arg": "--locked"}, {"if_true": "offline", "arg": "--offline"}]
+  }]
+}

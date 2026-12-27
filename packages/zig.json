@@ -1,0 +1,8 @@
+{
+  "sdk": 1, "id": "zig", "version": "1.0.0",
+  "operations": [{
+    "name": "zig_test", "tool": "zig",
+    "parameters": [{"name": "root", "type": "enum", "choices": ["src/root.zig", "src/main.zig", "zig/root.zig"]}],
+    "args": ["test", {"value": "root"}]
+  }]
+}
