@@ -6,6 +6,23 @@ If a worker disappears halfway through a build, Samsara can recover the run. [St
 
 For typed `step` workflows and tool-based scheduling, see [package graphs on the native worker](docs/PACKAGE-GRAPHS.md). Existing Rust `check` workflows remain supported.
 
+## Use Samsara from a coding agent
+
+[**samsara-ci**](skills/samsara-ci/SKILL.md) is a portable Agent Skill. No Medousa account, plugin or agent SDK required. From a trusted Samsara checkout, copy the whole folder into your client's skill directory (example for clients that scan `.agents/skills`):
+
+```bash
+mkdir -p "$HOME/.agents/skills"
+cp -R -i skills/samsara-ci "$HOME/.agents/skills/"
+```
+
+Reload skills in your client. For a shell agent without skill discovery, point it directly at `skills/samsara-ci/SKILL.md`. Try a saved failure offline with Python 3.11+:
+
+```bash
+python3 -I skills/samsara-ci/scripts/summary.py < dashboard/samples/job-3.json
+```
+
+For live use, [configure the coordinator](docs/FIRST-RUN.md) first. Give the agent `SAMSARA_HOME` (absolute built checkout) and `CI_STATE` (absolute private state directory) in its coordinator shell. Only grant shell access to trusted agents: the skill is guidance, not an access boundary. Try: “Use samsara-ci to inspect run job-3 in this store. Explain the retries without submitting anything.”
+
 ## See a run in two minutes
 
 On macOS or Linux with Git and Python 3.11+, render the included run history. No server, account or Rust build required.
