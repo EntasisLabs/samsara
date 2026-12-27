@@ -31,6 +31,7 @@ if key == 'failure':
 if op == 'status':
     data = dict(id=key, state='Failed', submission=dict(repo='demo', commit='a'*40), log='SECRET')
     if key == 'wrong': data['id'] = 'job-2'
+    if key.startswith('state-'): data['state'] = key[6:]
     if key == 'unknown': data['state'] = 'SECRET'
 else:
     data = dict(run_id='job-1', debug='SECRET')
@@ -102,6 +103,24 @@ class Bridge(unittest.TestCase):
         self.assertEqual(json.loads(result['content'][0]['text']),
                          dict(run_id='job-1', state='Failed', repo='demo', oid=OID))
         self.assertEqual(self.calls(), [['--json', 'status', 'job-1']])
+
+    def test_engine_states(self):
+        states = ['Enqueued', 'Leased', 'Running', 'Succeeded', 'Failed', 'DeadLetter', 'Canceled']
+        replies = self.exchange(INIT, READY, *[call('status', run_id='state-' + s) for s in states])
+        self.assertEqual(len(replies), len(states) + 1)
+        for state, reply in zip(states, replies[1:]):
+            with self.subTest(state=state):
+                result = reply['result']
+                self.assertFalse(result['isError'])
+                self.assertEqual(json.loads(result['content'][0]['text'])['state'], state)
+
+    def test_reject_non_engine_states(self):
+        states = ['Queued', 'Pending', 'Scheduled', 'Retrying', 'RetryWait', 'Cancelled', 'enqueued', 'Unknown']
+        replies = self.exchange(INIT, READY, *[call('status', run_id='state-' + s) for s in states])
+        self.assertEqual(len(replies), len(states) + 1)
+        for state, reply in zip(states, replies[1:]):
+            with self.subTest(state=state):
+                self.assertTrue(reply['result']['isError'])
 
     def test_scoped(self):
         denied = [call('submit', **dict(SUBMIT, **change)) for change in

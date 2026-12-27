@@ -17,8 +17,8 @@ TIMEOUT = 10
 VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 IDENT = r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}'
 OID = r'[0-9a-f]{40}(?:[0-9a-f]{24})?'
-STATES = {'Queued', 'Pending', 'Scheduled', 'Running', 'Retrying', 'RetryWait',
-          'Leased', 'Succeeded', 'Failed', 'DeadLetter', 'Canceled'}
+# Graph status serializes stasis-rs 0.19.0 JobState, not the DAG outcome.
+STATES = {'Enqueued', 'Leased', 'Running', 'Succeeded', 'Failed', 'DeadLetter', 'Canceled'}
 
 
 def require(condition):
