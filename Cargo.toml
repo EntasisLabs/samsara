@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "rust-ci-engine"
-description = "Samsara: durable CI for trusted Rust repositories"
+description = "Self-hosted CI for multi-language projects"
 repository = "https://github.com/EntasisLabs/samsara"
 license = "Apache-2.0"
 version = "0.1.0"
