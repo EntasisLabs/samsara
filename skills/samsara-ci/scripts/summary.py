@@ -4,6 +4,10 @@ import sys
 
 
 def summary(data):
+    if 'version' in data:
+        if data['version'] != 1 or data['ok'] is not True:
+            raise ValueError
+        data = data['data']
     submission = data['submission']
     history = []
     for item in data['progress']['history']:
