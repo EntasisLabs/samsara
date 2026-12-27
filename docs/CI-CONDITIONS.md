@@ -1,6 +1,6 @@
-# Conditional Grapheme jobs
+# Conditional jobs
 
-```grapheme
+```text
 pipeline Rust {
     job "lint" { max_attempts 2 check clippy }
     job "diagnostics" { needs "lint" when failure check test }
@@ -67,4 +67,4 @@ These graph examples require the conditional API; they are not registered
 - `stasisparallel` (`stasis`): independent core and simulation lanes, each gated on its own lint.
 
 `cargo test --locked --offline --bin native condition_tests` compiles the
-examples through Grapheme and checks scheduling without executing workload commands.
+examples with the workflow compiler and checks scheduling without executing workload commands.

@@ -29,8 +29,8 @@ permissions and updating PATH. For upgrades install to a fresh prefix and
 keep the previous one until its queue drains. State belongs **outside** the
 prefix; removing the package must not delete run history.
 
-* `bin/samsara` uses its sibling `bin/native`. Give agents the same PATH and
-  private environment as the operator; no Medousa runtime is needed.
+* `bin/samsara` uses its sibling `bin/native`. Run both under the dedicated
+  CI account with a private environment.
 * Point a skill loader at `share/samsara/skills/samsara-ci` under the prefix,
   or import that entire directory including `scripts/summary.py` as a new
   skill. Use the PATH-aware skill revision matching the CLI, not the older

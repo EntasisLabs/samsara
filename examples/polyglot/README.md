@@ -5,7 +5,7 @@ negative integer. Cargo and Go use ordinary project files at the root; Python
 unittest and Node discover tests in subdirectories; Zig takes a typed test root.
 There are no third-party project dependencies. Only `.samsara/ci.gr` defines CI.
 
-## Native acceptance (RFC 1)
+## Run the five-language workflow
 
 Use a trusted checkout, an executable temporary directory outside Git trees,
 Git, Python 3.9+, Node 20+, Rust with Cargo lock format 4 support, a system

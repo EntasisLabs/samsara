@@ -23,7 +23,7 @@ Describe the behavior change and failure case in your pull request. Add a regres
 
 ## VS Code: highlighting and completion
 
-Install the Grapheme VS Code extension and open the folder containing `grapheme.toml`. Samsara itself and the [mounted `rustci` template](LINUX.md#grapheme-ci-capability-rfc-0021) already include it. For another project, run one of these from the Samsara checkout (Python 3.11+, no Rust build):
+Install the Grapheme VS Code extension and open the folder containing `grapheme.toml`. Samsara itself and the [mounted `rustci` template](LINUX.md#workflow-templates) already include it. For another project, run one of these from the Samsara checkout (Python 3.11+, no Rust build):
 
 ```sh
 ./ci editor-setup ../my-project                          # existing ci.gr
@@ -36,7 +36,7 @@ Open `ci.gr` and trigger suggestions after `check ` inside a job. Restart the Gr
 
 ## Build and preview
 
-Use Rust 1.95+, Cargo, Bash, Git and a native build toolchain. The first build fetches pinned dependencies. The Grapheme compiler is embedded.
+Use Rust 1.95+, Cargo, Bash, Git and a native build toolchain. The first build fetches pinned dependencies. The workflow compiler is embedded.
 
 ```sh
 cargo build --locked

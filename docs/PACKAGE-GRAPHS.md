@@ -1,6 +1,6 @@
 # Package graphs on the native worker
 
-Use the same `graph-submit`, Stasis queue, DAG and evidence commands as the
+Use the same `graph-submit`, job queue, dependency graph and evidence commands as the
 [legacy graph tutorial](FIRST-RUN.md). The registry selects the workflow
 contract; the repository cannot opt itself into a package or a tool.
 

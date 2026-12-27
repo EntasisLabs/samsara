@@ -1,22 +1,12 @@
-# Three frozen Rust graphs
+# Verify Samsara on two workers
 
 This is preparation and acceptance tooling, **not fleet provisioning**. Use only
 trusted sources, workers, toolchains, caches and operator paths. `--frozen`
 constrains Cargo resolution, not build scripts or tests. No sandbox is implied.
 The helper never launches SSH, installs grants or modifies an existing state.
 
-`dogfood.py:PINS` is the input lock. The current selections and deterministic
-workflow commits are:
-
-| Source | Cargo scope | Overlay SHA-1 |
-|---|---|---|
-| `~/grapheme/grapheme` | compiler + artifact (`-p` each) | `e23571c7c00854ca16feae0df56fdf1727d32028` |
-| `~/stasis/stasis` | `-p stasis-rs --features native` | `6c112aec1c4dcc70dc05e9641071ca6fc321d066` |
-| `~/samsara` | default package | `deceb1bd5cf5dd9c6bc6ea8fb8ee7caafc7888d0` |
-
-Stasis now uses `native` for the host features including GenAI and Surreal,
-not the older [lab](../../docs/RFC-0002.md) `full`. These are not all-feature
-workspace sweeps. Each snapshot is a new shallow Git repository fetched via
+`dogfood.py:PINS` is the input lock. Use the `samsara` entry for this example. Its expected workflow commit is
+`deceb1bd5cf5dd9c6bc6ea8fb8ee7caafc7888d0`. Each snapshot is a new shallow Git repository fetched via
 local file transport by full commit, never a worktree of the input. Dirty and
 ignored source files are not copied. Only `dogfood.gr` is added. Keep bootstrap
 binaries and build outputs outside the snapshot. Re-pin by reviewing and editing
@@ -65,19 +55,25 @@ python3 "$D" worker "$base/tools" "$(rustup which cargo)" "$cache"
 ```
 
 Operator: distribute **only** each reviewed `tools/slot.json` as
-`$base/terra.json` and `$base/venus.json` respectively on all three hosts.
-Don't substitute a local descriptor for a missing worker. Map `r2terra` to
-Terra and `r2venus` to Venus in your existing authorized setup. For a purely
+`$base/build.json` and `$base/test.json` respectively on all three hosts.
+Don't substitute a local descriptor for a missing worker. Read the two required worker aliases from the fixture on the coordinator:
+
+```bash
+routes=$(python3 -c 'import runpy,sys; r=runpy.run_path(sys.argv[1])["ROUTES"]; print(r["build"],r["test"])' "$D")
+read -r builder tester <<< "$routes"
+printf 'Build: %s  Test: %s\n' "$builder" "$tester"
+```
+
+Map those aliases to your authorized build and test hosts. For a purely
 local smoke test instead, use the same local slot file for both arguments.
 
-On each host, set `repo` to `grapheme`, `stasis` or `samsara`. Repeat for all
-three. Optional `--source /absolute/local/clone` overrides lookup, **not** the
+On each host, prepare the same Samsara snapshot. Optional `--source /absolute/local/clone` overrides lookup, **not** the
 pin; `--snapshot /new/path` separates checkout from private state.
 
 ```bash
-repo=grapheme
+repo=samsara
 export CI_STATE="$base/$repo"
-oid=$(python3 "$D" prepare "$repo" "$CI_STATE" "$base/terra.json" "$base/venus.json")
+oid=$(python3 "$D" prepare "$repo" "$CI_STATE" "$base/build.json" "$base/test.json")
 cat "$CI_STATE/manifest.json"
 git -C "$CI_STATE/snapshot" show --stat "$oid"
 ```
@@ -96,7 +92,7 @@ CARGO_HOME="$cache" ./linux/rust-preflight "$alias_name" "$CI_STATE/snapshot" "$
 ```
 
 Stop on missing dependencies, disk/I/O errors or pin drift. Check both physical
-and guest space (15 GiB minimum, allow more for Stasis and separate volumes).
+and guest space (15 GiB minimum, allow more for larger projects and separate volumes).
 Follow [installation](../../docs/INSTALL.md) for package preflight, existing
 forced-command agents, user systemd limits and `UMask=0077`. Each agent must
 use **its own** corresponding prepared state and alias. Don't switch states
@@ -113,13 +109,13 @@ native=$prefix/bin/native
 graph() { (cd "$CI_STATE" && "$native" "$@"); }
 run=$(graph graph-submit "$repo" "$oid" 2)
 printf '%s\n' "$run" > "$CI_STATE/run-id"
-samsara_unit graph-fleet coordinator r2terra r2venus || echo 'inspect status before retry' >&2
+samsara_unit graph-fleet coordinator "$builder" "$tester" || echo 'inspect status before retry' >&2
 graph graph-status "$run"
 python3 "$D" verify "$CI_STATE" "$native" "$run" "$base/$repo-evidence"
 ```
 
 For local execution **replace** the `samsara_unit` line with
-`graph graph-local coordinator r2terra r2venus` and use the local descriptors.
+`graph graph-local coordinator "$builder" "$tester"` and use the local descriptors.
 Aliases alone do not prove physical hosts or wall-clock overlap. Record the
 actual host mapping, versions and transport separately. `processed` is not a
 pass. Only a newly written `verified.json` means the verifier accepted the run:

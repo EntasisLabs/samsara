@@ -10,7 +10,7 @@ Samsara records each attempt, including its logs and exit code. If a worker disc
 
 ## Run your first build (Rust)
 
-You need Linux with a working systemd user session and cgroup v2, Bash, Git, Python 3.11+, a native build toolchain and Rust 1.95+ with Cargo, rustfmt and Clippy. The first build downloads dependencies. No cloud account, database server or AI tools are required.
+You need Linux with a working systemd user session and cgroup v2, Bash, Git, Python 3.11+, a native build toolchain and Rust 1.95+ with Cargo, rustfmt and Clippy. The first build downloads dependencies.
 
 ```bash
 git clone https://github.com/EntasisLabs/samsara.git
@@ -34,7 +34,7 @@ The worker runs once and exits. The script prints the directory containing the p
 
 Commit `ci.gr` alongside `Cargo.lock` in your project:
 
-```grapheme
+```text
 pipeline Rust {
     job "format" { check fmt }
     job "lint" { needs "format" check clippy }
@@ -64,8 +64,8 @@ Open the printed file in a browser. Select `slow` in `job-1` to see a retry on a
 | Run my own Rust project | [Single-machine setup](docs/FIRST-RUN.md) · [Conditions and retries](docs/CI-CONDITIONS.md) |
 | Install binaries or add machines | [Installation](docs/INSTALL.md) · [Remote workers](docs/INSTALL.md#fleet-checklist) · [Linux requirements](docs/LINUX.md) |
 | Inspect results | [Command line](docs/CLI.md) · [Dashboard](dashboard/README.md) · [Storage](docs/STORAGE.md) |
-| Connect other tools | [MCP adapter](mcp/README.md) · [Agent skill](skills/samsara-ci/SKILL.md) · [Editor setup](docs/DEVELOPMENT.md#vs-code-highlighting-and-completion) |
-| Explore or contribute | [Verification](docs/VERIFICATION.md#two-host-results) · [Development](docs/DEVELOPMENT.md) |
+| Connect other tools | [MCP adapter](mcp/README.md) · [Editor setup](docs/DEVELOPMENT.md#vs-code-highlighting-and-completion) |
+| Explore or contribute | [Verification](docs/VERIFICATION.md) · [Development](docs/DEVELOPMENT.md) |
 
 ## License
 

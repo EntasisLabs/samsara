@@ -6,7 +6,7 @@ JSON envelope `version` must be 1; unknown fields fail closed.
 All record fields below are public. Records derive Debug, Clone, PartialEq, Eq,
 Serialize, Deserialize and use `deny_unknown_fields`. Option fields serialize as
 null when absent; consumers must validate after deserialization. This is a CI
-manifest binding existing Grapheme source to bounded native calls, not a new
+manifest binding workflow source to bounded native calls, not a new
 workflow language/compiler or a distributed runtime.
 
 ## Exact Rust field signatures (`src/contract.rs`)
@@ -96,8 +96,8 @@ pub enum TerminalState { Success, Failure, Cancelled, Skipped, TimedOut }
 ```
 
 Terminal states serialize as `success`, `failure`, `cancelled`, `skipped`,
-`timed_out`. They are terminal outcomes only, not replacements for Stasis
-queued/running/lease lifecycle. Ordered aggregation is failure > timed_out >
+`timed_out`. They are terminal outcomes only, not replacements for the queue’s
+claim and lease lifecycle. Ordered aggregation is failure > timed_out >
 cancelled > skipped > success; empty collections are skipped. All jobs/steps must
 be present exactly once in a terminal result, including skipped ones. Unsuccessful
 prerequisites force dependent jobs AND ALL their steps to skip, even when the
@@ -134,7 +134,7 @@ Limits are positive per-step wall timeout milliseconds, memory bytes, CPU quota 
 millicores (1000 = one CPU), process count and retained combined log bytes.
 
 Steps execute in manifest order, without shell interpolation. The concrete host
-must skip remaining steps after unsuccessful execution (also checked on results) and bind every Grapheme
+must skip remaining steps after unsuccessful execution (also checked on results) and bind every workflow
 call to a declared job/step exactly once; structural validation is not this proof.
 Host registration allows only `ci.command.v1` initially. Workflows have nonempty
 exact source and entrypoint, unique nonempty job/step IDs, nonempty argv and jobs,
@@ -144,9 +144,9 @@ source, manifest, bounds and entrypoint, not just an attacker-selected name.
 Logs record durable URI, SHA256, byte count and truncation, bounded across each
 step. Artifact references have relative paths without traversal and SHA256. Run,
 source, workflow, job and native attempt supply provenance; storage must check
-content hashes and fence commits through native Stasis lifecycle. Shape validation
+content hashes and fence commits through the queue’s lease checks. Shape validation
 does not attest stored bytes or cleanup. See [local storage](STORAGE.md); runner integration is pending.
-Native attempt is Stasis JobContext.attempt (positive u32), not a new attempt ID.
+Native attempt is `JobContext.attempt` (positive u32), not a new attempt ID.
 Job ID maps from JobContext.job_id; worker identity comes from the configured native
 worker boundary because JobContext has no public worker_id getter.
 No lease/fence tokens, retry controller or distributed scheduler are duplicated.
@@ -192,14 +192,14 @@ pub struct AdmissionPolicy {
 }
 ```
 
-RunStore is async to match Stasis, not a dyn-dispatch trait. NativeExecutor and
-WorkflowHost are synchronous to match the Grapheme host boundary; adapters must
+RunStore is async to match the queue, not a dyn-dispatch trait. NativeExecutor and
+WorkflowHost are synchronous to match the workflow host interface; adapters must
 not block a Tokio worker or confuse dropping a wait with subprocess termination.
 The run-level WorkflowHost seam must resolve per-job native identities through
-Stasis; the supplied attempt is its orchestration attempt, not a replacement for
+the queue; the supplied attempt is its orchestration attempt, not a replacement for
 all job attempts. NativeExecutor receives the job's own native identity.
 All UnimplementedStasis/UnimplementedExecutor/UnimplementedGrapheme methods return
-Err, including Grapheme validation. AdmissionPolicy defaults deny everything.
+Err, including workflow validation. AdmissionPolicy defaults deny everything.
 Admission validates all requested resource limits against explicit operator
 ceilings and exact environment/capabilities, with verified isolation required.
 It is an eligibility decision, not proof the placeholder executor exists.
@@ -207,7 +207,7 @@ It is an eligibility decision, not proof the placeholder executor exists.
 ## Offline CLI
 
 `validate REQUEST.json`: structural schema/DAG/bounds checks; explicitly does not
-compile Grapheme. `submit REQUEST.json`: structural checks then always exits 2
+compile workflows. `submit REQUEST.json`: structural checks then always exits 2
 without enqueueing. `inspect REQUEST.json RESULT.json`: validates provenance and
 aggregate semantics then prints offline record, never claims authenticity or
 successful execution. Error/usage exit 2, successful validation/inspection exit 0.

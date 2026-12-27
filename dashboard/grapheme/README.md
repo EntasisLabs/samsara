@@ -53,8 +53,7 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked --root "$PWD/target/hi
 WASM_BINDGEN=target/history/tools/bin/wasm-bindgen dashboard/grapheme/build --web
 ```
 
-With the CLI on PATH, use `dashboard/grapheme/build --web`. This checkout also
-has a matching executable: `WASM_BINDGEN=target/history/wasm-bindgen dashboard/grapheme/build --web`.
+With the CLI on PATH, use `dashboard/grapheme/build --web`.
 Build intermediates go to `target/history/runtime-cache` and `runtime-site`;
 only `target/history/history-server` is needed at runtime.
 
@@ -109,7 +108,8 @@ After both builds, with port 8787 free:
 ```sh
 cargo test --locked --release -j 4 --manifest-path dashboard/grapheme/server/Cargo.toml --target-dir target/history/runtime-cache
 (cd dashboard && python3 -B -m unittest test_dashboard)
-node dashboard/grapheme/smoke.mjs ~/Library/Caches/ms-playwright/chromium_headless_shell-1255/*/chrome-headless-shell
+# Set CHROMIUM to the absolute path of your Chromium executable.
+node dashboard/grapheme/smoke.mjs "$CHROMIUM"
 ```
 
 The optional browser test uses Node 24 and a local Chromium headless shell

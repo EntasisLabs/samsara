@@ -1,6 +1,6 @@
 ---
 name: samsara-ci
-description: Submit approved Grapheme CI graphs to Samsara, monitor distributed runs, diagnose failed checks and retries, or cancel a specific run on request. Use for Samsara run IDs, build status and CI evidence.
+description: Submit approved workflows to Samsara, monitor distributed runs, diagnose failed checks and retries, or cancel a specific run on request. Use for Samsara run IDs, build status and CI evidence.
 ---
 
 # Samsara CI

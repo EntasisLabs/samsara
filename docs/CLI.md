@@ -1,8 +1,7 @@
 # Samsara coordinator CLI
 
-`samsara` is for people and agents on a trusted coordinator. It submits approved
-Grapheme graphs and inspects the existing store. It doesn't start workers,
-register repositories or require a particular agent runtime. See
+Use `samsara` on the coordinator to submit approved workflows and inspect runs.
+Register repositories and start workers separately. See
 [FIRST-RUN](FIRST-RUN.md) for coordinator setup.
 
 From a checkout, build both executables together:
@@ -101,10 +100,9 @@ containing `jobs.db`. Keep SQLite local even when workers are remote. Do not set
 Call `samsara_status` with `{"run_id":"job-1","include_failures":true}` (replace
 `job-1` with a real ID). Only `Succeeded` is green. The last check and exit code
 help locate a failure, not prove its cause. Submit and cancel each require separate,
-one-attempt approvals. For Medousa see the [Grapheme query](../mcp/status.gr);
-registration and gateway policy are operator responsibilities.
+one-attempt approvals.
 
-**No existing store?** [Run the integration test](VERIFICATION.md#shared-mcp-and-dogfood)
+**No existing store?** [Run the integration test](VERIFICATION.md#mcp-integration-tests)
 to see a failed Cargo test and a corrected run through MCP, without fleet access.
 Or follow [First graph](FIRST-RUN.md) to configure a coordinator.
 

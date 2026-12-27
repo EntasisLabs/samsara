@@ -42,7 +42,7 @@ With `graph-fleet`, only the coordinator publishes logs and results. A trusted
 agent returns at most 1 MiB plus one truncation byte per completed check, not
 a path or a Store reference. The coordinator validates the session fence,
 sequence and expected check, writes a compatibility copy of the prefix only,
-and checkpoints references through Stasis. Cache keys also separate worker
+and checkpoints references through the queue. Cache keys also separate worker
 aliases and include the agent's environment fingerprint. Use matching engine
 versions on both ends; an agent's report is trusted, not independently attested.
 
@@ -59,7 +59,7 @@ commit (including tracked lockfile), graph, job/check, fixed build settings,
 RUSTFLAGS, CARGO_BUILD_TARGET and ordered argv. It is not a hermetic build
 fingerprint: ambient tools, config and job-specific overrides may differ.
 
-To exercise real local Git/Grapheme/SQLite/Cargo recovery and retrieval with
+To exercise real local Git, workflow compilation, SQLite and Cargo recovery and retrieval with
 an isolated test worker (no systemd), from the checkout root:
 
 ```sh
@@ -95,7 +95,7 @@ let retained = store.read_log(&log)?;
   `v1/run/job/attempt/kind/name` keys, **not** filesystem paths. Persist the
   returned contract references with the authorized result; reads verify their
   SHA-256, length and log truncation. The runner must fence result commits via
-  Stasis, authorize reads, redact secrets and bound capture before calling.
+  the queue, authorize reads, redact secrets and bound capture before calling.
   Subtract each log's retained bytes from the combined step allowance. Logs
   keep a prefix up to that remaining allowance and the payload cap. Results
   and cache values never truncate; an over-budget record is rejected.
@@ -138,7 +138,7 @@ filesystem overhead and caller buffers; enforce physical limits with OS quotas.
 
 ## Optional SurrealDB job store (experimental)
 
-SQLite (`jobs.db`) remains the default. For Stasis over WebSocket, save this JSON outside the checkout as `$HOME/.config/samsara/store.json`:
+SQLite (`jobs.db`) remains the default. For a remote queue over WebSocket, save this JSON outside the checkout as `$HOME/.config/samsara/store.json`:
 
 ```json
 {"endpoint":"ws://127.0.0.1:8000","namespace":"samsara","database":"lab"}
@@ -151,7 +151,7 @@ export SAMSARA_SURREAL_CONFIG="$HOME/.config/samsara/store.json"
 
 Use the same settings for every submitter, coordinator, queue worker and status command. `./ci` passes the absolute config path to systemd workers, not fleet agents. Invalid configuration or connection failure does not select SQLite. Unset the variable to switch back; no jobs are migrated. Evidence and checkouts remain local.
 
-`ws://` is unencrypted. Use loopback or an encrypted tunnel to a dedicated instance. For Stasis root authentication add an `auth` object with `username` and `password` strings; restrict the file to mode 0600. Same-user build code can read it, so never use shared or production credentials.
+`ws://` is unencrypted. Use loopback or an encrypted tunnel to a dedicated instance. For root authentication add an `auth` object with `username` and `password` strings; restrict the file to mode 0600. Same-user build code can read it, so never use shared or production credentials.
 
 ### Distributed benchmark: Linux and Windows via WSL
 

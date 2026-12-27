@@ -20,7 +20,7 @@ Example client configuration (adapt the outer key and replace all paths):
 ```
 
 Run beside the coordinator, not on a worker. `graph-fleet` can dispatch to
-remote workers while keeping Stasis in the coordinator's local `jobs.db`.
+remote workers while keeping the queue in the coordinator's local `jobs.db`.
 Pin that existing state directory with `--state`. It must be owned by the
 launching user, mode 0700. The database must be a single-link regular file
 owned by that user, not group/world writable, with a SQLite header. The
@@ -71,34 +71,11 @@ process**, even on CLI failure. Restarting renews flags: use ephemeral launch
 settings, disable automatic restarts for writes, and remove flags afterwards.
 Never retry an uncertain mutation without operator reconciliation.
 
-## Medousa (optional)
+## Read-only access
 
-Example gateway entry for an operator-approved interactive read-only server:
-
-```toml
-[[servers]]
-id = "samsara"
-title = "Samsara CI"
-enabled = true
-transport = "stdio"
-command = "/usr/bin/python3"
-args = ["-I", "/opt/samsara/share/samsara/mcp/samsara_mcp.py",
-        "--cli", "/opt/samsara/bin/samsara", "--state", "/srv/samsara/private"]
-allowed_lanes = ["interactive"]
-allowed_effect_classes = ["external_read"]
-```
-
-In a Medousa interactive Grapheme scope with `cognition_capability` available,
-use [status.gr](status.gr) from this checkout, changing `job-1` to the run of
-interest. It calls `medousa.invoke` with action `mcp.invoke`, `server_id`,
-`tool_name` and nested `input`. This is a Medousa host operation, not a generic
-Grapheme module. Do not supply a token or approval. The gateway and daemon
-still enforce permissions. MCP `readOnlyHint` is true only for status;
-cancel also sets `destructiveHint`. Hints are not authorization.
-
-API references: Medousa `0aa4262c3`, `docs/mcp-gateway-setup.md`,
-`src/grapheme_agent_tools.rs`, `src/capability_tools.rs` and
-`adapters/medousa-mcp-gateway/src/mcp_gateway/{stdio_client,registry}.rs`.
+Configure the client to launch the server over stdio with access to one trusted store.
+Expose only `samsara_status` for monitoring. Test with a known run ID and compare
+the returned attempts and exit codes with the coordinator CLI.
 
 ## Transport and verification
 
@@ -125,11 +102,9 @@ python3 -I mcp/test_local.py -v
 
 The Python client uses disposable SQLite queues and the package fleet fixture,
 not an installed store. It checks conflicting pins, `graph-local` retries,
-submit/replay and cancel. With `grapheme` on PATH it also checks the query's
-parsed host call (tested with CLI 0.16.0), not live Medousa policy or execution.
+submit/replay and cancel.
 
-To cross-check the failure response with [rmcp.rs](rmcp.rs), using the same
-Rust SDK version as Medousa without adding a Samsara dependency:
+To cross-check the failure response with [rmcp.rs](rmcp.rs) in a separate Rust client:
 
 ```sh
 probe=$(mktemp -d)

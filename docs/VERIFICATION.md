@@ -13,7 +13,7 @@ Run from the checkout after `cargo build --locked`, with Git, Python 3.11+, rust
 
 The fleet exercise uses worker processes on one machine. It cannot establish resilience to an actual host outage, network partition or loss of the coordinator's disk. Do not put SQLite on a network share to simulate a cluster.
 
-## Shared MCP and dogfood
+## MCP integration tests
 
 Run from a trusted checkout with a warm Cargo cache, rustup, Git, Python 3.11+
 and the [fixture prerequisites](../examples/dogfood/README.md). Use a clean
@@ -30,21 +30,15 @@ python3 -B tests/test_install.py -v
 | Evidence | Interpretation |
 | --- | --- |
 | `test_stdio.py` | Stub CLI: protocol, store pinning, permissions and bounded diagnostics. |
-| `test_local.py` | Real CLI and disposable SQLite stores, conflicting run IDs, failed attempts, one-shot submit and cancellation. With `grapheme` on PATH it also parses `status.gr` and checks the host-call arguments. See [SDK probe instructions](../mcp/README.md) for a separate client. Neither parsing nor SDK transport tests live Medousa gateway policy. |
-| Dogfood fixture | Two local agents run Cargo. Read-only `samsara_status` checks the exact workflow commit, a failed test with nonzero exit, then `Succeeded` with no failures on a fresh corrected submission. Separate native verification rejects wrong placement and altered logs. |
-| `DOGFOOD_REAL=1 python3 -B examples/dogfood/test_dogfood.py -v` | Requires the three local repositories and cached dependencies. Grapheme, Stasis and Samsara passed snapshot, frozen host metadata and plan checks, reaching `Enqueued` in separate disposable stores. No real-pin build or suite runs in this test. |
+| `test_local.py` | Real CLI and disposable SQLite stores, conflicting run IDs, failed attempts, one-shot submit and cancellation. See the [separate client check](../mcp/README.md#transport-and-verification). |
+| Local workflow test | Two local agents run Cargo. Read-only `samsara_status` checks the exact workflow commit, a failed test with nonzero exit, then `Succeeded` with no failures on a fresh corrected submission. Separate native verification rejects wrong placement and altered logs. |
+| `DOGFOOD_REAL=1 python3 -B examples/dogfood/test_dogfood.py -v` | Requires the three local repositories and cached dependencies. All three fixtures passed snapshot, frozen host metadata and plan checks, reaching `Enqueued` in separate disposable stores. No real-pin build or suite runs in this test. |
 
 ### Two-host results
 
-With the [three pinned workflows](../examples/dogfood/README.md), a Linux machine built each project and a second machine ran the tests under Linux on WSL.
+In a [two-machine run](RFC-0002.md), a Linux worker built Samsara in 21.3 seconds and a second worker ran the tests under WSL. **65 tests passed, 3 were ignored.**
 
-| Project | Build | Test outcome |
-| --- | ---: | --- |
-| Grapheme | 18.8 s | 355 passed |
-| Samsara | 21.3 s | 65 passed, 3 ignored |
-| Stasis | 6 min 18 s | 281 passed, 5 failed before Cargo stopped |
-
-The five failures were SurrealDB cases in `audit_probe`. All 34 tests in that binary passed on three isolated reruns. The cause is unresolved, and those reruns do not replace a successful two-host run. The [earlier experiment](RFC-0002.md) used different commits and features.
+Of two additional workloads, one passed and one stopped after five test failures. The failing binary passed on three isolated reruns. The cause remains unresolved; those reruns do not count as a successful distributed run.
 
 Separately, a live MCP gateway exposed only `samsara_status` and returned both attempts and exit codes for a deliberately failed run. This checks read-only access, not permission to submit or cancel jobs.
 
@@ -52,7 +46,7 @@ Separately, a live MCP gateway exposed only `samsara_status` and returned both a
 
 From a clean matching checkout with cached dependencies, use a new directory
 outside Git under a trusted private parent (`parent`). The installer includes
-the adapter, not a configured client, dogfood repositories or state.
+the adapter, not a configured client, example repositories or state.
 
 ```bash
 set -eu
