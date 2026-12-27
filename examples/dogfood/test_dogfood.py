@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess as sp
 import tempfile
 import unittest
@@ -62,6 +63,23 @@ class Dogfood(unittest.TestCase):
             self.prepare('first')
         self.assertEqual(json.loads((state / 'manifest.json').read_bytes())['commit'], oid)
 
+    def check_mcp(self, state, run, oid, failed):
+        # Use the same read-only stdio client as the shared adapter tests.
+        mcp = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'mcp/test_local.py'))
+        client = mcp['Local']()
+        client.state = state
+        reply, = client.client(mcp['call']('status', run_id=run, include_failures=True))
+        data = client.data(reply)
+        self.assertEqual((data['run_id'], data['repo'], data['oid']), (run, 'tiny', oid))
+        self.assertFalse(data['truncated'])
+        if failed:
+            self.assertIn(data['state'], ('Failed', 'DeadLetter'))
+            failure, = data['failures']
+            self.assertEqual((failure['job'], failure['reason']), ('test', 'Failed'))
+            self.assertGreater(failure['exit'], 0)
+        else:
+            self.assertEqual((data['state'], data['failures']), ('Succeeded', []))
+
     @patch.dict(os.environ)
     def test_failure_retry_and_evidence(self):
         os.environ.pop('SAMSARA_SURREAL_CONFIG', None)
@@ -71,6 +89,7 @@ class Dogfood(unittest.TestCase):
         with patch.dict(d.PINS, tiny=('tiny', d.git(self.src, 'rev-parse', 'HEAD'), [])):
             state, oid = self.prepare('bad')
             run = self.run_graph(state, oid)
+            self.check_mcp(state, run, oid, failed=True)
             with self.assertRaisesRegex(ValueError, 'inspect'):
                 d.verify(state, self.native, run, state / 'failed')
             history = json.loads((state / 'failed/status.json').read_bytes())['progress']['history']
@@ -78,6 +97,7 @@ class Dogfood(unittest.TestCase):
                              {'build': 'Succeeded', 'test': 'Failed'})
         state, oid = self.prepare('retry')
         run = self.run_graph(state, oid)
+        self.check_mcp(state, run, oid, failed=False)
         d.verify(state, self.native, run, state / 'evidence')
         self.assertTrue((state / 'evidence/verified.json').exists())
         with patch.dict(d.ROUTES, test='r2terra'):

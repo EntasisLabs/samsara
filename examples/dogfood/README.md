@@ -26,7 +26,8 @@ binaries and build outputs outside the snapshot. Re-pin by reviewing and editing
 
 Use Git, Python 3.9+, `/usr/bin/python3`, rustup, a native linker and a warm
 Cargo cache. Keep temporary state outside Git. The fixture uses the debug
-binary in `target/debug`, real Cargo and two `graph-local` agents. It tests a
+pair in `target/debug`, real Cargo and two `graph-local` agents. It queries
+both runs via the read-only MCP adapter pinned to each disposable database. It tests a
 failing assertion, a clean retry on a different pin, and rejection of wrong
 placement and corrupt log bytes. `DOGFOOD_REAL=1` additionally prepares all
 three real pins under `target`, checks frozen metadata for the host, submits to
@@ -34,7 +35,7 @@ three disposable local queues and inspects the compiled plans **without
 executing those builds**. Omit the variable for just the fixture tests.
 
 ```sh
-CARGO_INCREMENTAL=0 cargo build --frozen -j4 --bin native
+CARGO_INCREMENTAL=0 cargo build --frozen -j4 --bin native --bin samsara
 DOGFOOD_REAL=1 python3 -B examples/dogfood/test_dogfood.py -v
 ```
 

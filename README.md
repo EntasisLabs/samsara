@@ -6,7 +6,47 @@ If a worker disappears halfway through a build, Samsara can recover the run. [St
 
 For typed `step` workflows and tool-based scheduling, see [package graphs on the native worker](docs/PACKAGE-GRAPHS.md). Existing Rust `check` workflows remain supported.
 
-## Use Samsara from a coding agent
+## See a run in two minutes
+
+On macOS or Linux with Git and Python 3.11+, render the included run history. No server, account or Rust build required.
+
+```sh
+git clone https://github.com/EntasisLabs/samsara.git
+cd samsara
+out=$(mktemp -d)
+dashboard/demo > "$out/history.html"
+echo "$out/history.html"
+```
+
+Open that file in a browser. Expand `job-1` and select `slow` to see a retry on a different worker. Compare `job-3`, where a failing check exhausts both attempts and its dependent job skips. These are saved examples, not new builds.
+
+## Quickstart: inspect CI from an agent
+
+**No shell access needed.** Medousa and other MCP clients can use the same
+[stdio adapter](mcp/README.md). On the trusted coordinator, [install the matching
+pair](docs/INSTALL.md) with `--with-mcp` or extract the private archive. Configure
+the client's `samsara` server to launch this command with separate arguments:
+
+```sh
+python3 -I "$prefix/share/samsara/mcp/samsara_mcp.py" \
+  --cli "$prefix/bin/samsara" --state "$CI_STATE"
+```
+
+Use canonical absolute paths and an existing private (0700) coordinator directory
+containing `jobs.db`. Keep SQLite local even when workers are remote. Do not set
+`SAMSARA_SURREAL_CONFIG`. Only connect clients trusted to inspect any run there.
+
+Call `samsara_status` with `{"run_id":"job-1","include_failures":true}` (replace
+`job-1` with a real ID). Only `Succeeded` is green. The last check and exit code
+help locate a failure, not prove its cause. Submit and cancel each require separate,
+one-attempt approvals. For Medousa see the [Grapheme query](mcp/status.gr);
+registration and gateway policy are operator responsibilities.
+
+**No existing store?** [Run the disposable dogfood test](docs/VERIFICATION.md#shared-mcp-and-dogfood)
+to see a failed Cargo test and a corrected run through MCP, without fleet access.
+Or follow [First graph](docs/FIRST-RUN.md) to configure a coordinator.
+
+### Shell alternative: portable skill or [JSON CLI](docs/CLI.md)
 
 [**samsara-ci**](skills/samsara-ci/SKILL.md) is a portable Agent Skill. No Medousa account, plugin or agent SDK required. From a trusted Samsara checkout, copy the whole folder into your client's skill directory (example for clients that scan `.agents/skills`):
 
@@ -23,8 +63,6 @@ python3 -I skills/samsara-ci/scripts/summary.py < dashboard/samples/job-3.json
 
 For live use, [install the matching pair](docs/INSTALL.md) and [configure the coordinator](docs/FIRST-RUN.md). Put the trusted prefix’s `bin` first on `PATH` and set `CI_STATE` to the operator-provided absolute private state directory. `SAMSARA_HOME` is for checkout fallback. Only grant shell access to trusted agents: the skill is guidance, not an access boundary.
 
-Medousa is an optional consumer. Give it the installed `share/samsara/skills/samsara-ci/SKILL.md` and companion script in that same trusted shell, just as for any other agent. Try: “Use samsara-ci to inspect run job-3 in this store. Explain the retries without submitting anything.” Clients can also use the [JSON CLI](docs/CLI.md) directly or the [stdio MCP adapter](mcp/README.md) without shell access.
-
 ## Private local release and validation
 
 From this checkout with Python 3.11+, set `prefix` to a trusted absolute installation path and `out` to a **new** directory in a private parent. Use a matching checkout: only the two executables come from the installation. The [installer](packaging/install.py) stages them with preflight, skill, MCP and [license](LICENSE), not state or other prefix contents.
@@ -40,21 +78,7 @@ python3 -I tests/interop/accept.py "$out/relocated pair/bin/samsara"
 
 Use `sha256sum -c SHA256SUMS` on Linux. Repeat with another output directory and compare archives with `cmp` (same inputs, Python and compression library). The checksum detects corruption, not authenticity. Keep these platform-specific, unsigned archives and probe logs private.
 
-Local debug validation: two archives matched byte for byte; the [scripted probe](tests/interop/README.md) passed on a fresh install and after extraction and relocation. Separately, the corrected installed MCP adapter was verified locally from `Enqueued` to `Canceled` and its nine tests passed. These checks do not demonstrate independent agent use, native Medousa integration, Linux fleet execution or release-build portability.
-
-## See a run in two minutes
-
-On macOS or Linux with Git and Python 3.11+, render the included run history. No server, account or Rust build required.
-
-```sh
-git clone https://github.com/EntasisLabs/samsara.git
-cd samsara
-out=$(mktemp -d)
-dashboard/demo > "$out/history.html"
-echo "$out/history.html"
-```
-
-Open that file in a browser. Expand `job-1` and select `slow` to see a retry on a different worker. Compare `job-3`, where a failing check exhausts both attempts and its dependent job skips. These are saved examples, not new builds.
+See [verification](docs/VERIFICATION.md) for versioned staging and what each probe establishes.
 
 ## Write a workflow
 
@@ -124,7 +148,7 @@ The largest batch took **12 minutes 20 seconds** including verification. Linux f
 
 ## Operating limits
 
-Samsara is an early-stage, self-hosted engine. Live workers use Linux user systemd and cgroup v2. The graph fleet has been tested with multiple processes on one host. The multi-host test above covered the benchmark queue, not distributed repository builds. The local SQLite database is not a shared multi-host queue.
+Samsara is an early-stage, self-hosted engine. Live workers use Linux user systemd and cgroup v2. Separate from the benchmark, [two-host repository runs](docs/RFC-0002.md) built on Terra and tested on Venus: Grapheme 355 passed and Stasis 851 passed, both with fresh builds and suites. Those were older pins. The [current three-repository exercise](examples/dogfood/README.md) has local admission evidence, not a fleet pass. Live Medousa gateway execution is also pending. The coordinator owns SQLite; workers do not share the file.
 
 **Run trusted, secret-free code only.** Cargo build scripts and tests execute as the worker user. Resource limits are not a sandbox for public pull requests. Logs may contain sensitive data. Read the [security model](SECURITY.md) before running a worker.
 
