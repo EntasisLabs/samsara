@@ -16,6 +16,7 @@ OUTPUT = 2 ** 20
 TIMEOUT = 10
 VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 IDENT = r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}'
+RUN = r'job-[0-9]{1,124}'
 OID = r'[0-9a-f]{40}(?:[0-9a-f]{24})?'
 # Graph status serializes stasis-rs 0.19.0 JobState, not the DAG outcome.
 STATES = {'Enqueued', 'Leased', 'Running', 'Succeeded', 'Failed', 'DeadLetter', 'Canceled'}
@@ -51,21 +52,29 @@ class Parser(argparse.ArgumentParser):
 
 def configure():
     parser = Parser(allow_abbrev=False)
+    parser.add_argument('--state', action='append', metavar='DIR')
     parser.add_argument('--cli', required=True)
     parser.add_argument('--allow-submit', nargs=3, metavar=('REPO', 'OID', 'LIMIT'))
     parser.add_argument('--allow-cancel', metavar='RUN')
     args = parser.parse_args()
-    args.state = os.environ.get('CI_STATE', '')
+    args.database = None
+    if args.state is None:
+        args.state = os.environ.get('CI_STATE', '')
+    else:
+        require(len(args.state) == 1)
+        args.state = args.state[0]
+        require(os.environ.get('CI_STATE', args.state) == args.state)
+        args.database = os.path.join(args.state, 'jobs.db')
     # Never silently redirect remote-store operators to a different, local run.
     require('SAMSARA_SURREAL_CONFIG' not in os.environ)
-    check_paths(args)
+    args.pin = check_paths(args)
     if args.allow_submit is not None:
         repo, oid, limit = args.allow_submit
         require(matches(IDENT, repo) and matches(OID, oid))
-        require(matches('[1-9][0-9]?', limit) and int(limit) <= 64)
+        require(matches('[1-4]', limit))
         args.allow_submit = dict(repo=repo, oid=oid, limit=int(limit))
     if args.allow_cancel is not None:
-        require(matches(IDENT, args.allow_cancel))
+        require(matches(RUN, args.allow_cancel))
         args.allow_cancel = dict(run_id=args.allow_cancel)
     return args
 
@@ -79,10 +88,41 @@ def check_paths(args):
     state = os.stat(args.state)
     require(stat.S_ISDIR(state.st_mode) and state.st_uid == os.geteuid())
     require(stat.S_IMODE(state.st_mode) == 0o700)
+    if args.database:
+        db = os.lstat(args.database)
+        require(stat.S_ISREG(db.st_mode) and db.st_uid == os.geteuid() and db.st_nlink == 1)
+        require(not db.st_mode & 0o022)
+        with open(args.database, 'rb') as source:
+            require(source.read(16) == b'SQLite format 3\0')
+        return state.st_dev, state.st_ino, db.st_dev, db.st_ino
 
 
-def invoke(args, argv):
-    check_paths(args)
+def diagnostics(history):
+    require(isinstance(history, list))
+    failures = []
+    for row in reversed(history):
+        reason = row['state']
+        if reason in ('Running', 'Succeeded', 'Cancelled'):
+            continue
+        require(reason in ('Failed', 'TimedOut', 'LogLimit', 'Interrupted', 'Disconnected'))
+        if len(failures) == 8:
+            return dict(failures=failures, truncated=True)
+        job, number = row['attempt']['id'], row['attempt']['number']
+        require(matches(IDENT, job) and type(number) is int and 1 <= number < 2**32)
+        steps = row['steps']
+        require(isinstance(steps, list))
+        failure = dict(job=job, attempt=number, reason=reason)
+        if steps:
+            check, code = steps[-1]['check'], steps[-1]['exit']
+            require(matches(IDENT, check))
+            require(code is None or (type(code) is int and -(2**31) <= code < 2**31))
+            failure.update(last_check=check, exit=code)
+        failures.append(failure)
+    return dict(failures=failures, truncated=False)
+
+
+def invoke(args, argv, include_failures):
+    require(check_paths(args) == args.pin)
     deadline = time.monotonic() + TIMEOUT
     proc = subprocess.Popen([args.cli, '--json', *argv], cwd=args.state,
                             env={'CI_STATE': args.state, 'PATH': '/usr/bin:/bin'},
@@ -118,20 +158,26 @@ def invoke(args, argv):
         require(data['id'] == argv[1] and data['state'] in STATES)
         sub = data['submission']
         require(matches(IDENT, sub['repo']) and matches(OID, sub['commit']))
-        return dict(run_id=data['id'], state=data['state'], repo=sub['repo'], oid=sub['commit'])
+        result = dict(run_id=data['id'], state=data['state'], repo=sub['repo'], oid=sub['commit'])
+        if include_failures:
+            result.update(diagnostics(data['progress']['history']))
+        return result
     run = data['run_id']
-    require(matches(IDENT, run) and (argv[0] != 'cancel' or run == argv[1]))
+    require(matches(RUN, run) and (argv[0] != 'cancel' or run == argv[1]))
     return dict(run_id=run)
 
 
-def tool(name, description, fields):
-    schema = dict(type='object', properties=fields, required=list(fields), additionalProperties=False)
-    return dict(name='samsara_' + name, description=description, inputSchema=schema)
+def tool(name, description, fields, optional=None):
+    schema = dict(type='object', properties={**fields, **(optional or {})},
+                  required=list(fields), additionalProperties=False)
+    return dict(name='samsara_' + name, description=description, inputSchema=schema,
+                annotations=dict(readOnlyHint=name == 'status', destructiveHint=name == 'cancel'))
 
 
 def tools(args):
     yield tool('status', 'Read one graph snapshot. Only Succeeded is green.',
-               {'run_id': dict(type='string', pattern='^' + IDENT + '$')})
+               {'run_id': dict(type='string', pattern='^' + RUN + '$')},
+               {'include_failures': dict(type='boolean', description='Include up to eight failed attempts.')})
     for name, approval in [('submit', args.allow_submit), ('cancel', args.allow_cancel)]:
         if approval:
             fields = {key: dict(type='integer' if key == 'limit' else 'string', enum=[value])
@@ -144,7 +190,8 @@ def authorize(args, params, used):
     name, values = params['name'], params['arguments']
     require(isinstance(values, dict))
     if name == 'samsara_status':
-        require(set(values) == {'run_id'} and matches(IDENT, values['run_id']))
+        require(not values.keys() - {'run_id', 'include_failures'} and matches(RUN, values.get('run_id')))
+        require(type(values.get('include_failures', False)) is bool)
         return ['status', values['run_id']]
     if name == 'samsara_submit':
         require(type(values.get('limit')) is int and values == args.allow_submit)
@@ -207,7 +254,7 @@ class Session:
             except ValueError:
                 return invalid
             try:
-                text = json.dumps(invoke(self.args, argv))
+                text = json.dumps(invoke(self.args, argv, params['arguments'].get('include_failures', False)))
                 failed = False
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, RecursionError):
                 text = 'CLI failed or returned invalid data. Reconcile mutations before retrying.'

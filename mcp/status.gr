@@ -1,0 +1,9 @@
+query SamsaraStatus {
+  medousa.invoke(tool: "cognition_capability", input: {
+    action: "mcp.invoke",
+    intent: "Inspect Samsara run failures",
+    server_id: "samsara",
+    tool_name: "samsara_status",
+    input: {run_id: "job-1", include_failures: true}
+  })
+}
