@@ -1,0 +1,56 @@
+#!/bin/bash
+# For trusted Rust repositories. Run as the worker, not root.
+set -euo pipefail
+[[ $# == 3 ]] || { echo 'usage: rust-preflight WORKER CHECKOUT FULL_OID' >&2; exit 2; }
+worker=$1
+fail() { echo "$worker: $*" >&2; exit 1; }
+[[ $worker =~ ^[a-zA-Z0-9_-]+$ ]] || fail 'invalid worker name'
+[[ $3 =~ ^[a-f0-9]{40}$ ]] || fail 'expected full SHA-1 commit'
+cd -- "$2" || fail 'missing checkout'
+# WSL's guest free space is a virtual ceiling, not the host's free space.
+check_space() {
+  local available
+  available=$(df -B1 --output=avail -- "$1" | tail -n1) || fail "cannot inspect $1"
+  [[ $available =~ ^[[:space:]]*[0-9]+$ ]] || fail "unknown capacity: $1"
+  (( available >= 15 * 1024 ** 3 )) || fail "less than 15 GiB free on $1"
+}
+if grep -qi microsoft /proc/sys/kernel/osrelease; then
+  host=${WSL_VHD_MOUNT:?set WSL_VHD_MOUNT to the mounted Windows volume containing the distro VHD}
+  mountpoint -q -- "$host" || fail "not mounted: $host"
+  check_space "$host"
+fi
+check_space .
+probe=$(mktemp .samsara-write.XXXXXXXX) || fail 'checkout not writable'
+rm -- "$probe"
+for tool in git python3 systemd-run systemctl cargo rustc cc; do
+  command -v "$tool" >/dev/null || fail "missing $tool"
+done
+[[ -r /sys/fs/cgroup/cgroup.controllers ]] || fail 'need cgroup v2'
+systemctl --user show-environment >/dev/null || fail 'user systemd unavailable; check XDG_RUNTIME_DIR'
+[[ $(git rev-parse HEAD) == "$3" ]] || fail 'checkout does not match approved commit'
+changes=$(git status --porcelain) || fail 'cannot inspect checkout'
+[[ -z $changes ]] || fail 'use a clean checkout, separate from the engine build'
+git ls-files --error-unmatch Cargo.lock >/dev/null || fail 'need tracked Cargo.lock'
+echo "$worker: $3 on $(hostname)"
+df -h .
+# Probe in a transient unit, not just the interactive login shell.
+if ! systemd-run --user --quiet --pipe --wait --collect --working-directory="$PWD" \
+  -p UMask=0077 -p NoNewPrivileges=yes --setenv=PATH="$PATH" \
+  --setenv=CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" --setenv=RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+  /bin/bash -seu <<'PROBE'
+[[ $(umask) == 0077 ]]
+rustc -V; cargo -V
+python3 -c 'import subprocess, sys
+for tool in ("rustc", "cargo"):
+    v = subprocess.check_output([tool, "-V"], text=True).split()[1]
+    if tuple(map(int, v.split(".")[:2])) < (1, 95):
+        sys.exit(tool + " >=1.95 required")'
+d=$(mktemp -d)
+trap 'rm -rf -- "$d"' EXIT
+echo 'fn main(){}' | rustc - -o "$d/probe"
+cargo metadata --frozen --format-version 1 --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" >/dev/null
+PROBE
+then
+  fail 'worker probe failed; check toolchain, linker and locked dependency cache'
+fi
+echo "$worker: preflight passed"
