@@ -1,5 +1,6 @@
 """Exercise the bridge as a separate process against an executable CLI fixture."""
 import json
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +11,17 @@ import unittest
 SERVER = Path(__file__).resolve().with_name('samsara_mcp.py')
 OID = 'a' * 40
 SUBMIT = dict(repo='demo', oid=OID, limit=1)
-STUB = r'''
+CASES = ['failure', 'bad', 'double', 'wrong', 'unknown', 'exit', 'false', 'version', 'big', 'slow']
+STATES = ['Enqueued', 'Leased', 'Running', 'Succeeded', 'Failed', 'DeadLetter', 'Canceled']
+INVALID = ['Queued', 'Pending', 'Scheduled', 'Retrying', 'RetryWait', 'Cancelled', 'enqueued', 'Unknown']
+KEYS = CASES + ['state-' + s for s in STATES + INVALID] + ['history', 'bad-check', 'bad-code', 'swap']
+
+
+def run_id(key):
+    return 'job-' + str(KEYS.index(key) + 100)
+
+
+STUB = 'keys = ' + repr(KEYS) + '\n' + r'''
 import json, os, sys, time
 assert os.getcwd() == os.environ['CI_STATE']
 assert os.environ['PATH'] == '/usr/bin:/bin'
@@ -20,7 +31,12 @@ assert sys.argv[1] == '--json'
 with open('calls', 'a') as f:
     print(json.dumps(sys.argv[1:]), file=f)
 print('SECRET', file=sys.stderr)
-op, key = sys.argv[2:4]
+op, run = sys.argv[2:4]
+key = keys[int(run[4:])-100] if run.startswith('job-') and int(run[4:]) >= 100 else run
+if key == 'swap':
+    os.rename('jobs.db', 'old')
+    import shutil
+    shutil.copy('old', 'jobs.db')
 if key == 'slow': time.sleep(45)
 if key == 'big': print('SECRET' * 200000)
 if key == 'bad': print('not-json SECRET')
@@ -29,7 +45,12 @@ if key == 'failure':
     print(json.dumps(dict(version=1, ok=False, error=dict(code='SECRET', message='SECRET'))))
     sys.exit(1)
 if op == 'status':
-    data = dict(id=key, state='Failed', submission=dict(repo='demo', commit='a'*40), log='SECRET')
+    data = dict(id=run, state='Failed', submission=dict(repo='demo', commit='a'*40), log='SECRET')
+    if key in ('history', 'bad-check', 'bad-code'):
+        step = dict(check='/SECRET' if key == 'bad-check' else 'test', log='SECRET',
+                    exit=True if key == 'bad-code' else 101, result_ref='SECRET')
+        data['progress'] = dict(history=[dict(attempt=dict(id='build', number=n), state='Failed',
+                                             steps=[step], worker='SECRET') for n in range(1, 11)])
     if key == 'wrong': data['id'] = 'job-2'
     if key.startswith('state-'): data['state'] = key[6:]
     if key == 'unknown': data['state'] = 'SECRET'
@@ -105,20 +126,18 @@ class Bridge(unittest.TestCase):
         self.assertEqual(self.calls(), [['--json', 'status', 'job-1']])
 
     def test_engine_states(self):
-        states = ['Enqueued', 'Leased', 'Running', 'Succeeded', 'Failed', 'DeadLetter', 'Canceled']
-        replies = self.exchange(INIT, READY, *[call('status', run_id='state-' + s) for s in states])
-        self.assertEqual(len(replies), len(states) + 1)
-        for state, reply in zip(states, replies[1:]):
+        replies = self.exchange(INIT, READY, *[call('status', run_id=run_id('state-' + s)) for s in STATES])
+        self.assertEqual(len(replies), len(STATES) + 1)
+        for state, reply in zip(STATES, replies[1:]):
             with self.subTest(state=state):
                 result = reply['result']
                 self.assertFalse(result['isError'])
                 self.assertEqual(json.loads(result['content'][0]['text'])['state'], state)
 
     def test_reject_non_engine_states(self):
-        states = ['Queued', 'Pending', 'Scheduled', 'Retrying', 'RetryWait', 'Cancelled', 'enqueued', 'Unknown']
-        replies = self.exchange(INIT, READY, *[call('status', run_id='state-' + s) for s in states])
-        self.assertEqual(len(replies), len(states) + 1)
-        for state, reply in zip(states, replies[1:]):
+        replies = self.exchange(INIT, READY, *[call('status', run_id=run_id('state-' + s)) for s in INVALID])
+        self.assertEqual(len(replies), len(INVALID) + 1)
+        for state, reply in zip(INVALID, replies[1:]):
             with self.subTest(state=state):
                 self.assertTrue(reply['result']['isError'])
 
@@ -130,7 +149,9 @@ class Bridge(unittest.TestCase):
         cancel = call('cancel', run_id='job-1')
         replies = self.exchange(INIT, READY, LIST, *denied, submit, cancel, submit, cancel,
                                 flags=['--allow-submit', 'demo', OID, '1', '--allow-cancel', 'job-1'])
-        self.assertEqual(len(replies[1]['result']['tools']), 3)
+        tools = replies[1]['result']['tools']
+        self.assertEqual([t['annotations']['readOnlyHint'] for t in tools], [True, False, False])
+        self.assertEqual([t['annotations']['destructiveHint'] for t in tools], [False, False, True])
         for reply in replies[2:-4] + replies[-2:]:
             self.assertEqual(reply['error']['code'], -32602)
         for reply in replies[-4:-2]:
@@ -148,9 +169,8 @@ class Bridge(unittest.TestCase):
         self.assertFalse((self.state / 'calls').exists())
 
     def test_cli_errors_and_recovery(self):
-        cases = ['failure', 'bad', 'double', 'wrong', 'unknown', 'exit', 'false', 'version', 'big', 'slow']
-        replies = self.exchange(INIT, READY, *[call('status', run_id=k) for k in cases], request('ping'))
-        self.assertEqual(len(replies), len(cases) + 2)
+        replies = self.exchange(INIT, READY, *[call('status', run_id=run_id(k)) for k in CASES], request('ping'))
+        self.assertEqual(len(replies), len(CASES) + 2)
         for reply in replies[1:-1]:
             self.assertTrue(reply['result']['isError'])
         self.assertEqual(replies[-1]['result'], {})
@@ -162,14 +182,59 @@ class Bridge(unittest.TestCase):
         self.assertFalse((self.state / 'calls').exists())
 
     def test_lost_mutation(self):
-        cancel = call('cancel', run_id='failure')
-        replies = self.exchange(INIT, READY, cancel, cancel, flags=['--allow-cancel', 'failure'])
+        cancel = call('cancel', run_id=run_id('failure'))
+        replies = self.exchange(INIT, READY, cancel, cancel, flags=['--allow-cancel', run_id('failure')])
         self.assertTrue(replies[1]['result']['isError'])
         self.assertIn('error', replies[2])
         self.assertEqual(len(self.calls()), 1)
 
+    def test_diagnostics(self):
+        replies = self.exchange(INIT, READY, *[call('status', run_id=run_id(k), include_failures=True)
+                                               for k in ('history', 'bad-check', 'bad-code')],
+                                call('status', run_id='job-1', include_failures=1))
+        data = json.loads(replies[1]['result']['content'][0]['text'])
+        self.assertIs(data['truncated'], True)
+        self.assertEqual(data['failures'], [dict(job='build', attempt=n, reason='Failed',
+                                                 last_check='test', exit=101) for n in range(10, 2, -1)])
+        for reply in replies[2:4]:
+            self.assertTrue(reply['result']['isError'])
+        self.assertIn('error', replies[4])
+
+    def test_state_pin(self):
+        flags = ['--state', str(self.state), '--allow-cancel', 'job-1']
+        cancel = call('cancel', run_id='job-1')
+        db = self.state / 'jobs.db'
+        self.exchange(INIT, flags=flags, invalid=True)
+        db.write_text('SECRET')
+        self.exchange(INIT, flags=flags, invalid=True)
+        db.unlink()
+        with sqlite3.connect(db) as con:
+            con.execute('create table demo(x)')
+        con.close()
+        db.rename(self.state / 'SECRET')
+        db.symlink_to('SECRET')
+        self.exchange(INIT, flags=flags, invalid=True)
+        db.unlink()
+        (self.state / 'SECRET').rename(db)
+        db.chmod(0o666)
+        self.exchange(INIT, flags=flags, invalid=True)
+        db.chmod(0o600)
+        self.env['SAMSARA_SURREAL_CONFIG'] = '/SECRET'
+        self.exchange(INIT, flags=flags, invalid=True)
+        del self.env['SAMSARA_SURREAL_CONFIG']
+        self.env['CI_STATE'] = str(self.root)
+        self.exchange(INIT, READY, cancel, flags=flags, invalid=True)
+        del self.env['CI_STATE']
+        self.exchange(INIT, flags=flags + flags[:2], invalid=True)
+        replies = self.exchange(INIT, READY, call('status', run_id=run_id('swap')), cancel, cancel,
+                                flags=flags)
+        self.assertFalse(replies[1]['result']['isError'])
+        self.assertTrue(replies[2]['result']['isError'])
+        self.assertIn('error', replies[3])
+        self.assertEqual(self.calls(), [['--json', 'status', run_id('swap')]])
+
     def test_operator_configuration(self):
-        for flags in [['--allow-submit', 'demo', 'main', '1'], ['--allow-submit', 'demo', OID, '65'],
+        for flags in [['--allow-submit', 'demo', 'main', '1'], ['--allow-submit', 'demo', OID, '5'],
                       ['--allow-cancel', '../x'], ['--unknown', 'SECRET']]:
             self.exchange(INIT, flags=flags, invalid=True)
         self.env['SAMSARA_SURREAL_CONFIG'] = '/SECRET'
