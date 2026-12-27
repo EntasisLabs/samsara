@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Assemble a movable, private prefix. Never merge into an existing tree."""
 import argparse
+import gzip
+import hashlib
 import os
 from pathlib import Path
 import shutil
 import sys
+import tarfile
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,17 +45,54 @@ def install(binaries, prefix, with_mcp):
         raise
 
 
+def release(binaries, output):
+    """Only archive a fresh installer tree, never arbitrary installed state."""
+    output.mkdir(mode=0o700)
+    try:
+        archive = output / 'samsara.tar.gz'
+        with tempfile.TemporaryDirectory(dir=output) as stage:
+            prefix = Path(stage) / 'samsara'
+            install(binaries, prefix, True)
+            with archive.open('xb') as raw, gzip.GzipFile(
+                filename='', mode='wb', fileobj=raw, mtime=0, compresslevel=6
+            ) as gz, tarfile.open(fileobj=gz, mode='w', format=tarfile.USTAR_FORMAT) as tar:
+                # TarInfo defaults to epoch, uid/gid zero and empty owner names.
+                for path in [prefix, *sorted(prefix.rglob('*'))]:
+                    entry = tarfile.TarInfo(path.relative_to(stage).as_posix())
+                    entry.mode = path.stat().st_mode & 0o700
+                    if path.is_dir():
+                        entry.type = tarfile.DIRTYPE
+                        tar.addfile(entry)
+                    else:
+                        entry.size = path.stat().st_size
+                        with path.open('rb') as src:
+                            tar.addfile(entry, src)
+        with archive.open('rb') as src:
+            digest = hashlib.file_digest(src, 'sha256').hexdigest()
+        with (output / 'SHA256SUMS').open('x', encoding='ascii') as sums:
+            sums.write(f'{digest}  {archive.name}\n')
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bin-dir', required=True, type=Path, help='trusted matching samsara and native executables')
-    parser.add_argument('--prefix', required=True, type=Path, help='new directory in an existing trusted parent')
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('--release-dir', type=Path, help='new directory for archive including MCP and SHA256SUMS')
+    target.add_argument('--prefix', type=Path, help='new directory in an existing trusted parent')
     parser.add_argument('--with-mcp', action='store_true', help='also require and copy the Python adapter')
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        if args.release_dir:
+            release(args.bin_dir, args.release_dir)
+            print(f'Private archive and SHA256SUMS in {args.release_dir.absolute()}')
+            return
         install(args.bin_dir, args.prefix, args.with_mcp)
     except (ValueError, OSError) as exc:
-        sys.exit(f'install failed (use a fresh prefix): {exc}')
+        sys.exit(f'install failed (use a fresh destination): {exc}')
     print(f'Installed in {args.prefix.absolute()}; set private CI_STATE and run bin/samsara-preflight')
 
 

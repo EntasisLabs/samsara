@@ -1,4 +1,5 @@
 """Temp-only packaging tests; shell fixtures, NOT a live CLI, MCP or fleet."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -69,6 +71,42 @@ printf '%s\\n' '{"version":1,"ok":true,"data":{"id":"RUN"}}' ''',
         adapter.write_text('# fixture only\n')
         self.install('--with-mcp', root=tree)
         self.assertEqual((self.prefix / 'share/samsara/mcp/samsara_mcp.py').read_bytes(), adapter.read_bytes())
+
+    def release(self, dest, success=True):
+        return self.invoke(sys.executable, ROOT / 'packaging/install.py', '--bin-dir', self.bins,
+                           '--release-dir', dest, success=success, mask=0o022)
+
+    def test_private_repeatable_release(self):
+        (self.bins / 'secret').write_text('not a release file')
+        other = self.base / 'second'
+        self.release(self.prefix)
+        os.utime(self.bins / 'native', (100, 100))
+        self.release(other)
+        self.release(self.prefix, success=False)
+        self.assertEqual(self.prefix.stat().st_mode & 0o777, 0o700)
+        archive = self.prefix / 'samsara.tar.gz'
+        sums = self.prefix / 'SHA256SUMS'
+        for path in (archive, sums):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.read_bytes(), (other / path.name).read_bytes())
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(sums.read_text(), f'{digest}  samsara.tar.gz\n')
+        with tarfile.open(archive) as tar:
+            self.assertEqual({m.name for m in tar if m.isfile()}, {
+                'samsara/bin/native', 'samsara/bin/samsara', 'samsara/bin/samsara-preflight',
+                'samsara/share/samsara/LICENSE', 'samsara/share/samsara/mcp/samsara_mcp.py',
+                'samsara/share/samsara/skills/samsara-ci/SKILL.md',
+                'samsara/share/samsara/skills/samsara-ci/scripts/summary.py',
+            })
+            for member in tar:
+                self.assertTrue(member.isfile() or member.isdir())
+                self.assertEqual(member.mode & 0o077, 0)
+                self.assertEqual(member.mtime, 0)
+
+    def test_release_failure_cleanup(self):
+        (self.bins / 'native').unlink()
+        self.release(self.prefix, success=False)
+        self.assertFalse(self.prefix.exists())
 
     def test_no_clobber(self):
         self.prefix.symlink_to(self.state)

@@ -21,7 +21,26 @@ Reload skills in your client. For a shell agent without skill discovery, point i
 python3 -I skills/samsara-ci/scripts/summary.py < dashboard/samples/job-3.json
 ```
 
-For live use, [configure the coordinator](docs/FIRST-RUN.md) first. Give the agent `SAMSARA_HOME` (absolute built checkout) and `CI_STATE` (absolute private state directory) in its coordinator shell. Only grant shell access to trusted agents: the skill is guidance, not an access boundary. Try: “Use samsara-ci to inspect run job-3 in this store. Explain the retries without submitting anything.”
+For live use, [install the matching pair](docs/INSTALL.md) and [configure the coordinator](docs/FIRST-RUN.md). Put the trusted prefix’s `bin` first on `PATH` and set `CI_STATE` to the operator-provided absolute private state directory. `SAMSARA_HOME` is for checkout fallback. Only grant shell access to trusted agents: the skill is guidance, not an access boundary.
+
+Medousa is an optional consumer. Give it the installed `share/samsara/skills/samsara-ci/SKILL.md` and companion script in that same trusted shell, just as for any other agent. Try: “Use samsara-ci to inspect run job-3 in this store. Explain the retries without submitting anything.” Clients can also use the [JSON CLI](docs/CLI.md) directly or the [stdio MCP adapter](mcp/README.md) without shell access.
+
+## Private local release and validation
+
+From this checkout with Python 3.11+, set `prefix` to a trusted absolute installation path and `out` to a **new** directory in a private parent. Use a matching checkout: only the two executables come from the installation. The [installer](packaging/install.py) stages them with preflight, skill, MCP and [license](LICENSE), not state or other prefix contents.
+
+```bash
+set -eu
+umask 077
+python3 packaging/install.py --bin-dir "$prefix/bin" --release-dir "$out"
+(cd "$out" && shasum -a 256 -c SHA256SUMS && tar xzf samsara.tar.gz)
+mv "$out/samsara" "$out/relocated pair"
+python3 -I tests/interop/accept.py "$out/relocated pair/bin/samsara"
+```
+
+Use `sha256sum -c SHA256SUMS` on Linux. Repeat with another output directory and compare archives with `cmp` (same inputs, Python and compression library). The checksum detects corruption, not authenticity. Keep these platform-specific, unsigned archives and probe logs private.
+
+Local debug validation: two archives matched byte for byte; the [scripted probe](tests/interop/README.md) passed on a fresh install and after extraction and relocation. Separately, the corrected installed MCP adapter was verified locally from `Enqueued` to `Canceled` and its nine tests passed. These checks do not demonstrate independent agent use, native Medousa integration, Linux fleet execution or release-build portability.
 
 ## See a run in two minutes
 
