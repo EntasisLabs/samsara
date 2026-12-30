@@ -475,6 +475,11 @@ impl JobConsumer<Graph> for Fleet {
                 after: Some(Duration::ZERO),
                 message: "awaiting review".into(),
             }),
+            Ok(RunOutcome::UnsupportedTransport) => Err(JobConsumeError::Retry {
+                after: Some(Duration::from_secs(1)),
+                message:
+                    "declared produces/consumes artifacts require graph-work or graph-local".into(),
+            }),
             Err(e) => Err(JobConsumeError::Fatal(format!("{e:#}"))),
         }
     }
@@ -550,14 +555,14 @@ impl Fleet {
             !self.2 || g.inventory.is_some(),
             "local transport requires package approval"
         );
-        ensure!(
-            self.2
-                || plan
-                    .jobs
-                    .iter()
-                    .all(|j| j.produces.is_empty() && j.consumes.is_empty()),
-            "declared produces/consumes artifacts require graph-work or graph-local; remote SSH graph-fleet artifact transfer is not supported"
-        );
+        if !self.2
+            && plan
+                .jobs
+                .iter()
+                .any(|j| !j.produces.is_empty() || !j.consumes.is_empty())
+        {
+            return Ok(RunOutcome::UnsupportedTransport);
+        }
         let slots = inventory(&g)?;
         let mut eligible = std::collections::BTreeMap::new();
         for job in &plan.jobs {
@@ -579,6 +584,7 @@ impl Fleet {
             .await?
             .context("missing graph")?;
         let mut p = resume(job.progress_json.as_deref())?;
+        let history_start = p.history.len();
         p.retire("Interrupted", Outcome::Failed);
         if settle_pending_reviews(&c.job_id, &dag, &mut p)? {
             c.progress(&p).await?;
@@ -668,9 +674,9 @@ impl Fleet {
             if settle_pending_reviews(&c.job_id, &dag, &mut p)? {
                 c.progress(&p).await?;
             }
-            // Quarantine disconnected slots even if another attempt is still busy.
+            // Quarantine slots that disconnected during this coordinator attempt.
             nodes.retain(|n| {
-                !p.history.iter().any(|r| {
+                !p.history[history_start..].iter().any(|r| {
                     r.native_attempt == c.attempt && r.worker == *n && r.state == "Disconnected"
                 })
             });
@@ -697,6 +703,7 @@ impl Fleet {
             p.snapshot = d.next;
             p.skipped = d.skipped;
             if d.complete {
+                publisher.mark_complete();
                 c.progress(&p).await?;
                 ensure!(outcome == Some(Outcome::Succeeded), "graph failed");
                 return Ok(RunOutcome::Complete(serde_json::to_string(&p)?));

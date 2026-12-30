@@ -15,6 +15,58 @@ use std::{
 };
 
 const MAX_ARTIFACT_PAYLOAD: usize = 32 << 20;
+const MAX_TOTAL_ARTIFACT_BYTES: u64 = 512 << 20;
+
+fn dir_bytes(path: &std::path::Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| {
+            e.metadata()
+                .map(|m| if m.is_dir() { dir_bytes(&e.path()) } else { m.len() })
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+fn prune_completed_artifact_runs(base: &std::path::Path, current_run: &str) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    let mut total = 0u64;
+    let mut completed: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let bytes = dir_bytes(&path);
+        total = total.saturating_add(bytes);
+        let name = entry.file_name();
+        if name.to_string_lossy() == current_run || path.join(".active").exists() {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        completed.push((mtime, bytes, path));
+    }
+    if total <= MAX_TOTAL_ARTIFACT_BYTES {
+        return;
+    }
+    completed.sort_by_key(|(mtime, _, _)| *mtime);
+    for (_, bytes, path) in completed {
+        if total <= MAX_TOTAL_ARTIFACT_BYTES {
+            break;
+        }
+        if fs::remove_dir_all(&path).is_ok() {
+            total = total.saturating_sub(bytes);
+        }
+    }
+}
 
 fn store(create: bool) -> Result<Store> {
     let root = env::current_dir()?.join("graph-store");
@@ -61,6 +113,10 @@ fn artifact_store(run: &str, create: bool) -> Result<Store> {
         && e.kind() != ErrorKind::AlreadyExists
     {
         return Err(e.into());
+    }
+    if create {
+        let _ = fs::write(root.join(".active"), b"1");
+        prune_completed_artifact_runs(&base, run);
     }
     Ok(Store::open(
         &root,
@@ -220,6 +276,14 @@ impl<'a> Publisher<'a> {
             namespace: Namespace::new(graph, pin).ok(),
         })
     }
+    pub(super) fn mark_complete(&self) {
+        if let Ok(cwd) = env::current_dir() {
+            let base = cwd.join("graph-artifacts");
+            let _ = fs::remove_file(base.join(self.run).join(".active"));
+            prune_completed_artifact_runs(&base, "");
+        }
+    }
+
     pub(super) fn publish(
         &self,
         record: &mut Record,

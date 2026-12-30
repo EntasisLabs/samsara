@@ -504,6 +504,7 @@ impl Progress {
 enum RunOutcome {
     Complete(String),
     AwaitingReview,
+    UnsupportedTransport,
 }
 
 struct Runner(String);
@@ -517,6 +518,10 @@ impl JobConsumer<Graph> for Runner {
             Ok(RunOutcome::AwaitingReview) => Err(JobConsumeError::Retry {
                 after: Some(Duration::ZERO),
                 message: "awaiting review".into(),
+            }),
+            Ok(RunOutcome::UnsupportedTransport) => Err(JobConsumeError::Retry {
+                after: Some(Duration::from_secs(1)),
+                message: "unsupported transport for declared artifacts".into(),
             }),
             Err(e) => Err(JobConsumeError::Fatal(format!("{e:#}"))),
         }
@@ -646,6 +651,7 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<RunOutcome> {
             c.progress(&progress).await?;
         }
         if decision.complete {
+            publisher.mark_complete();
             ensure!(outcome == Some(Outcome::Succeeded), "graph failed");
             return Ok(RunOutcome::Complete(serde_json::to_string(&progress)?));
         }
