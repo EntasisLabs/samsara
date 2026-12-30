@@ -355,6 +355,7 @@ fn write_review_decision(
     attempt: u32,
     decision: &StoredReviewDecision,
 ) -> Result<()> {
+    use std::io::ErrorKind;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let path = review_file(run_id, job_id, attempt)?;
     if let Some(existing) = load_review_decision(run_id, job_id, attempt)? {
@@ -362,19 +363,33 @@ fn write_review_decision(
         return Ok(());
     }
     let root = env::current_dir()?.join("reviews");
-    if !root.exists() {
-        fs::DirBuilder::new().mode(0o700).create(&root)?;
+    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&root)
+        && e.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
     }
     let run_dir = root.join(run_id);
-    if !run_dir.exists() {
-        fs::DirBuilder::new().mode(0o700).create(&run_dir)?;
+    if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&run_dir)
+        && e.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
     }
-    let tmp = run_dir.join(format!(".{job_id}-{attempt}.tmp"));
+    let tmp = run_dir.join(format!(".{job_id}-{attempt}-{}.tmp", std::process::id()));
     let bytes = serde_json::to_vec_pretty(decision)?;
     fs::write(&tmp, &bytes)?;
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    fs::rename(&tmp, &path)?;
-    Ok(())
+    let link_res = fs::hard_link(&tmp, &path);
+    let _ = fs::remove_file(&tmp);
+    match link_res {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let existing = load_review_decision(run_id, job_id, attempt)?
+                .context("review decision disappeared during conflict check")?;
+            ensure!(existing == *decision, "conflicting review decision already recorded");
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn settle_pending_reviews(
