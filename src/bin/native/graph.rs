@@ -636,7 +636,8 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<RunOutcome> {
             if spec.steps.is_empty()
                 && let Some(mode) = &spec.review
             {
-                let consumed_refs = evidence::Publisher::collect_consumed_refs(&progress, spec)?;
+                let consumed_refs =
+                    evidence::Publisher::collect_consumed_refs(&plan, &progress, spec)?;
                 let record = &mut progress.history[index];
                 record.artifacts = consumed_refs;
                 record.state = "AwaitingReview".into();
@@ -660,7 +661,7 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<RunOutcome> {
             let current = registry_from_disk(&graph, &plan)?;
             let pinned = current.pin(&graph.repo, &graph.commit)?;
             source::verify(&pinned, Some(&src))?;
-            publisher.stage_consumed(&progress, spec, &src)?;
+            publisher.stage_consumed(&plan, &progress, spec, &src)?;
             let record = &mut progress.history[index];
             active.push(start(&graph, c, index, record, &spec.steps[0]).await?);
             c.progress(&progress).await?;

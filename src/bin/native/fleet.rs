@@ -739,7 +739,8 @@ impl Fleet {
                 if spec.steps.is_empty()
                     && let Some(mode) = &spec.review
                 {
-                    let consumed_refs = evidence::Publisher::collect_consumed_refs(&p, spec)?;
+                    let consumed_refs =
+                        evidence::Publisher::collect_consumed_refs(&plan, &p, spec)?;
                     let r = &mut p.history[i];
                     r.artifacts = consumed_refs;
                     r.state = "AwaitingReview".into();
@@ -761,7 +762,7 @@ impl Fleet {
                 if self.2 && !spec.consumes.is_empty() {
                     let handoff = env::current_dir()?.join(format!("handoff-{fence}"));
                     fs::create_dir_all(&handoff)?;
-                    publisher.stage_consumed(&p, spec, &handoff)?;
+                    publisher.stage_consumed(&plan, &p, spec, &handoff)?;
                 }
                 let req = Offer {
                     version: 1,

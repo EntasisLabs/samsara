@@ -251,16 +251,39 @@ impl<'a> Publisher<'a> {
         Ok(())
     }
 
-    /// Find the latest succeeded upstream PublishedArtifact matching `rel_path`.
+    fn ancestors_of(plan: &planner::Plan, job_id: &str) -> std::collections::BTreeSet<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack: Vec<&str> = plan
+            .jobs
+            .iter()
+            .find(|j| j.id == job_id)
+            .map(|j| j.needs.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        while let Some(id) = stack.pop() {
+            if seen.insert(id.to_string())
+                && let Some(job) = plan.jobs.iter().find(|j| j.id == id)
+            {
+                for dep in &job.needs {
+                    stack.push(dep.as_str());
+                }
+            }
+        }
+        seen
+    }
+
+    /// Find the latest succeeded ancestor PublishedArtifact matching `rel_path`.
     pub(super) fn find_upstream_artifact<'b>(
+        plan: &planner::Plan,
         progress: &'b Progress,
+        consumer_id: &str,
         rel_path: &str,
     ) -> Result<&'b super::PublishedArtifact> {
+        let ancestors = Self::ancestors_of(plan, consumer_id);
         progress
             .history
             .iter()
             .rev()
-            .filter(|r| r.state == "Succeeded")
+            .filter(|r| r.state == "Succeeded" && ancestors.contains(&r.attempt.id))
             .flat_map(|r| r.artifacts.iter())
             .find(|a| a.rel_path == rel_path)
             .with_context(|| format!("missing upstream produced artifact {rel_path}"))
@@ -269,6 +292,7 @@ impl<'a> Publisher<'a> {
     /// Stage every declared `consumes` artifact from verified upstream records into `dest_dir`.
     pub(super) fn stage_consumed(
         &self,
+        plan: &planner::Plan,
         progress: &Progress,
         spec: &planner::PlannedJob,
         dest_dir: &std::path::Path,
@@ -278,7 +302,7 @@ impl<'a> Publisher<'a> {
                 rust_ci_engine::automation::valid_rel_path(rel_path, &[]),
                 "invalid consumes path {rel_path:?}"
             );
-            let art = Self::find_upstream_artifact(progress, rel_path)?;
+            let art = Self::find_upstream_artifact(plan, progress, &spec.id, rel_path)?;
             let bytes = self.store.read_artifact(&art.reference)?;
             let out = dest_dir.join(rel_path);
             if let Some(parent) = out.parent() {
@@ -291,12 +315,13 @@ impl<'a> Publisher<'a> {
 
     /// Collect verified PublishedArtifact references for all consumed paths (used by pure review gates).
     pub(super) fn collect_consumed_refs(
+        plan: &planner::Plan,
         progress: &Progress,
         spec: &planner::PlannedJob,
     ) -> Result<Vec<super::PublishedArtifact>> {
         let mut out = Vec::new();
         for rel_path in &spec.consumes {
-            out.push(Self::find_upstream_artifact(progress, rel_path)?.clone());
+            out.push(Self::find_upstream_artifact(plan, progress, &spec.id, rel_path)?.clone());
         }
         Ok(out)
     }
