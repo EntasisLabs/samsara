@@ -213,6 +213,10 @@ fn serve(node: &str, mut output: impl Write + AsFd, local: bool) -> Result<()> {
     fs::create_dir(dir.join("tmp"))?;
     fs::create_dir(dir.join("src"))?;
     source::verify(&pin, Some(&dir.join("src")))?;
+    ensure!(
+        local || (job.produces.is_empty() && job.consumes.is_empty()),
+        "declared produces/consumes artifacts are not supported on remote SSH fleet agents"
+    );
     if local && !job.consumes.is_empty() {
         let handoff = env::current_dir()?.join(format!("handoff-{}", req.fence));
         for rel_path in &job.consumes {
@@ -545,6 +549,14 @@ impl Fleet {
         ensure!(
             !self.2 || g.inventory.is_some(),
             "local transport requires package approval"
+        );
+        ensure!(
+            self.2
+                || plan
+                    .jobs
+                    .iter()
+                    .all(|j| j.produces.is_empty() && j.consumes.is_empty()),
+            "declared produces/consumes artifacts require graph-work or graph-local; remote SSH graph-fleet artifact transfer is not supported"
         );
         let slots = inventory(&g)?;
         let mut eligible = std::collections::BTreeMap::new();
