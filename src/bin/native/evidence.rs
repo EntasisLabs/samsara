@@ -39,6 +39,44 @@ fn store(create: bool) -> Result<Store> {
     )?)
 }
 
+fn artifact_store(run: &str, create: bool) -> Result<Store> {
+    ensure!(
+        !run.is_empty()
+            && run.len() <= 128
+            && run
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')),
+        "invalid run id for artifact store"
+    );
+    let base = env::current_dir()?.join("graph-artifacts");
+    if create
+        && let Err(e) = fs::DirBuilder::new().mode(0o700).create(&base)
+        && e.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
+    }
+    let root = base.join(run);
+    if create
+        && let Err(e) = fs::DirBuilder::new().mode(0o700).create(&root)
+        && e.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
+    }
+    Ok(Store::open(
+        &root,
+        Quota {
+            max_entries: 4096,
+            max_payload: MAX_ARTIFACT_PAYLOAD,
+            max_bytes: 512 << 20,
+        },
+        Quota {
+            max_entries: 64,
+            max_payload: 4096,
+            max_bytes: 1 << 20,
+        },
+    )?)
+}
+
 pub(super) fn artifact_storage_name(attempt_number: u32, rel_path: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(rel_path.as_bytes()));
     format!("{attempt_number}-art-{}", &digest[..16])
@@ -145,6 +183,7 @@ impl Namespace {
 
 pub(super) struct Publisher<'a> {
     store: Store,
+    artifacts: Store,
     graph: &'a Graph,
     run: &'a str,
     namespace: Option<Namespace>,
@@ -156,6 +195,7 @@ impl<'a> Publisher<'a> {
     pub(super) fn for_worker(&self, node: &str, fingerprint: Option<&str>) -> Result<Self> {
         let mut publisher = Self {
             store: store(true)?,
+            artifacts: artifact_store(self.run, true)?,
             graph: self.graph,
             run: self.run,
             namespace: None,
@@ -174,6 +214,7 @@ impl<'a> Publisher<'a> {
     pub(super) fn new(graph: &'a Graph, pin: &PinnedWorkflow<'_>, run: &'a str) -> Result<Self> {
         Ok(Self {
             store: store(true)?,
+            artifacts: artifact_store(run, true)?,
             graph,
             run,
             namespace: Namespace::new(graph, pin).ok(),
@@ -241,7 +282,7 @@ impl<'a> Publisher<'a> {
             ensure!(meta.is_file(), "produced artifact must be a regular file: {rel_path}");
             let bytes = fs::read(&full)?;
             let name = artifact_storage_name(record.attempt.number, rel_path);
-            let reference = self.store.put_artifact(id, &name, &bytes)?;
+            let reference = self.artifacts.put_artifact(id, &name, &bytes)?;
             record.artifacts.push(super::PublishedArtifact {
                 rel_path: rel_path.clone(),
                 media_type: media_type_for(rel_path).into(),
@@ -303,7 +344,7 @@ impl<'a> Publisher<'a> {
                 "invalid consumes path {rel_path:?}"
             );
             let art = Self::find_upstream_artifact(plan, progress, &spec.id, rel_path)?;
-            let bytes = self.store.read_artifact(&art.reference)?;
+            let bytes = self.artifacts.read_artifact(&art.reference)?;
             let out = dest_dir.join(rel_path);
             if let Some(parent) = out.parent() {
                 fs::create_dir_all(parent)?;
@@ -353,7 +394,7 @@ pub(super) fn retrieve_artifact(
         artifact.reference.path.starts_with(&format!("v1/{run}/")),
         "artifact run mismatch"
     );
-    let store = store(false)?;
+    let store = artifact_store(run, false)?;
     let bytes = store.read_artifact(&artifact.reference)?;
     std::io::stdout().lock().write_all(&bytes)?;
     Ok(())
