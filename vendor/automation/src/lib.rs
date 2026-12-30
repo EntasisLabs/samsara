@@ -18,6 +18,8 @@ pub struct Plan {
     pub tool: String,
     /// Includes the logical executable at index zero.
     pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires_traits: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -48,24 +50,66 @@ pub struct Operation {
     pub tool: String,
     pub parameters: Vec<Parameter>,
     args: Vec<Arg>,
+    #[serde(default)]
+    pub requires_traits: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Arg {
     Literal(String),
     Flag { if_true: String, arg: String },
+    Option { param: String, flag: String },
+    Value { param: String },
     Choice { value: String },
+}
+fn default_true() -> bool {
+    true
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Parameter {
-    Bool { name: String, default: bool },
-    Enum { name: String, choices: Vec<String> },
+    Bool {
+        name: String,
+        default: bool,
+    },
+    Enum {
+        name: String,
+        choices: Vec<String>,
+    },
+    Int {
+        name: String,
+        min: i64,
+        max: i64,
+        #[serde(default)]
+        default: Option<i64>,
+        #[serde(default = "default_true")]
+        required: bool,
+    },
+    RelPath {
+        name: String,
+        #[serde(default)]
+        default: Option<String>,
+        #[serde(default)]
+        extensions: Vec<String>,
+        #[serde(default = "default_true")]
+        required: bool,
+    },
+    Ident {
+        name: String,
+        #[serde(default)]
+        default: Option<String>,
+        #[serde(default = "default_true")]
+        required: bool,
+    },
 }
 impl Parameter {
     pub fn name(&self) -> &str {
         match self {
-            Self::Bool { name, .. } | Self::Enum { name, .. } => name,
+            Self::Bool { name, .. }
+            | Self::Enum { name, .. }
+            | Self::Int { name, .. }
+            | Self::RelPath { name, .. }
+            | Self::Ident { name, .. } => name,
         }
     }
 }
@@ -74,6 +118,37 @@ fn ident(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_lowercase())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+pub fn valid_rel_path(s: &str, extensions: &[String]) -> bool {
+    if s.is_empty()
+        || s.len() > 256
+        || s.starts_with('-')
+        || s.starts_with('/')
+        || s.starts_with('\\')
+        || s.contains('\0')
+        || s.contains('\\')
+    {
+        return false;
+    }
+    for seg in s.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        {
+            return false;
+        }
+    }
+    extensions.is_empty() || extensions.iter().any(|ext| s.ends_with(ext))
+}
+fn valid_ident_value(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 fn exact(version: &str) -> bool {
     version.split('.').count() == 3
@@ -89,17 +164,53 @@ impl Operation {
                 self.name, self.tool
             ));
         }
+        let mut traits = BTreeSet::new();
+        for t in &self.requires_traits {
+            if !ident(t) || !traits.insert(t.as_str()) {
+                return Err(format!("invalid or duplicate trait {t} in {}", self.name));
+            }
+        }
         let mut names = BTreeMap::new();
         for p in &self.parameters {
             if !ident(p.name()) || names.insert(p.name(), p).is_some() {
                 return Err(format!("invalid or duplicate parameter {}", p.name()));
             }
-            if let Parameter::Enum { choices, .. } = p {
-                if choices.is_empty()
-                    || choices.iter().any(|s| s.contains('\0'))
-                    || choices.iter().collect::<BTreeSet<_>>().len() != choices.len()
-                {
-                    return Err(format!("invalid choices for {}", p.name()));
+            match p {
+                Parameter::Bool { .. } => {}
+                Parameter::Enum { choices, .. } => {
+                    if choices.is_empty()
+                        || choices.iter().any(|s| s.contains('\0'))
+                        || choices.iter().collect::<BTreeSet<_>>().len() != choices.len()
+                    {
+                        return Err(format!("invalid choices for {}", p.name()));
+                    }
+                }
+                Parameter::Int {
+                    min, max, default, ..
+                } => {
+                    if min > max || default.is_some_and(|d| d < *min || d > *max) {
+                        return Err(format!("invalid int bounds/default for {}", p.name()));
+                    }
+                }
+                Parameter::RelPath {
+                    default,
+                    extensions,
+                    ..
+                } => {
+                    if extensions
+                        .iter()
+                        .any(|e| !e.starts_with('.') || e.len() < 2 || e.contains('\0'))
+                        || default
+                            .as_deref()
+                            .is_some_and(|d| !valid_rel_path(d, extensions))
+                    {
+                        return Err(format!("invalid relpath config for {}", p.name()));
+                    }
+                }
+                Parameter::Ident { default, .. } => {
+                    if default.as_deref().is_some_and(|d| !valid_ident_value(d)) {
+                        return Err(format!("invalid ident default for {}", p.name()));
+                    }
                 }
             }
         }
@@ -110,6 +221,27 @@ impl Operation {
                     matches!(names.get(if_true.as_str()), Some(Parameter::Bool { .. }))
                         && !arg.contains('\0')
                 }
+                Arg::Option { param, flag } => {
+                    matches!(
+                        names.get(param.as_str()),
+                        Some(
+                            Parameter::Enum { .. }
+                                | Parameter::Int { .. }
+                                | Parameter::RelPath { .. }
+                                | Parameter::Ident { .. }
+                        )
+                    ) && !flag.is_empty()
+                        && !flag.contains('\0')
+                }
+                Arg::Value { param } => matches!(
+                    names.get(param.as_str()),
+                    Some(
+                        Parameter::Enum { .. }
+                            | Parameter::Int { .. }
+                            | Parameter::RelPath { .. }
+                            | Parameter::Ident { .. }
+                    )
+                ),
                 Arg::Choice { value } => {
                     matches!(names.get(value.as_str()), Some(Parameter::Enum { .. }))
                 }
@@ -196,7 +328,7 @@ impl Catalog {
             }
         }
         let mut flags = BTreeMap::new();
-        let mut choices = BTreeMap::new();
+        let mut values: BTreeMap<&str, Option<String>> = BTreeMap::new();
         for p in &op.parameters {
             match p {
                 Parameter::Bool { name, default } => {
@@ -205,7 +337,7 @@ impl Catalog {
                         Some(Value::Bool(b)) => *b,
                         _ => return Err(format!("{call}: '{name}' expects Bool")),
                     };
-                    flags.insert(name, value);
+                    flags.insert(name.as_str(), value);
                 }
                 Parameter::Enum {
                     name,
@@ -216,10 +348,70 @@ impl Catalog {
                         .ok_or_else(|| format!("{call}: missing argument '{name}'"))?;
                     match value {
                         Value::String(s) if allowed.contains(s) => {
-                            choices.insert(name, s);
+                            values.insert(name.as_str(), Some(s.clone()));
                         }
                         _ => return Err(format!("{call}: '{name}' expects one of {allowed:?}")),
                     }
+                }
+                Parameter::Int {
+                    name,
+                    min,
+                    max,
+                    default,
+                    required,
+                } => {
+                    let resolved = match args.get(name) {
+                        None => match default {
+                            Some(d) => Some(*d),
+                            None if !required => None,
+                            None => return Err(format!("{call}: missing argument '{name}'")),
+                        },
+                        Some(v) => {
+                            let n = v
+                                .as_i64()
+                                .ok_or_else(|| format!("{call}: '{name}' expects Int"))?;
+                            if n < *min || n > *max {
+                                return Err(format!(
+                                    "{call}: '{name}' must be within {min}..={max}"
+                                ));
+                            }
+                            Some(n)
+                        }
+                    };
+                    values.insert(name.as_str(), resolved.map(|n| n.to_string()));
+                }
+                Parameter::RelPath {
+                    name,
+                    default,
+                    extensions,
+                    required,
+                } => {
+                    let resolved = match args.get(name) {
+                        None => match default {
+                            Some(d) => Some(d.clone()),
+                            None if !required => None,
+                            None => return Err(format!("{call}: missing argument '{name}'")),
+                        },
+                        Some(Value::String(s)) if valid_rel_path(s, extensions) => Some(s.clone()),
+                        _ => return Err(format!("{call}: '{name}' expects valid relative path")),
+                    };
+                    values.insert(name.as_str(), resolved);
+                }
+                Parameter::Ident {
+                    name,
+                    default,
+                    required,
+                } => {
+                    let resolved = match args.get(name) {
+                        None => match default {
+                            Some(d) => Some(d.clone()),
+                            None if !required => None,
+                            None => return Err(format!("{call}: missing argument '{name}'")),
+                        },
+                        Some(Value::String(s)) if valid_ident_value(s) => Some(s.clone()),
+                        _ => return Err(format!("{call}: '{name}' expects valid identifier")),
+                    };
+                    values.insert(name.as_str(), resolved);
                 }
             }
         }
@@ -229,11 +421,26 @@ impl Catalog {
             match arg {
                 Arg::Literal(s) => argv.push(s.clone()),
                 Arg::Flag { if_true, arg } => {
-                    if flags[if_true] {
+                    if flags[if_true.as_str()] {
                         argv.push(arg.clone())
                     }
                 }
-                Arg::Choice { value } => argv.push(choices[value].clone()),
+                Arg::Option { param, flag } => {
+                    if let Some(val) = &values[param.as_str()] {
+                        argv.push(flag.clone());
+                        argv.push(val.clone());
+                    }
+                }
+                Arg::Value { param } => {
+                    if let Some(val) = &values[param.as_str()] {
+                        argv.push(val.clone());
+                    }
+                }
+                Arg::Choice { value } => {
+                    if let Some(val) = &values[value.as_str()] {
+                        argv.push(val.clone());
+                    }
+                }
             }
         }
         Ok(Plan {
@@ -243,6 +450,7 @@ impl Catalog {
             operation: call.into(),
             tool: op.tool.clone(),
             argv,
+            requires_traits: op.requires_traits.clone(),
         })
     }
 }

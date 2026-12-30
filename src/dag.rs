@@ -74,6 +74,7 @@ pub enum Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Running(u32),
+    AwaitingReview(u32),
     Finished(u32, Outcome),
 }
 
@@ -90,6 +91,8 @@ pub struct Snapshot {
 pub struct Decision {
     pub next: Snapshot,
     pub ready: Vec<Attempt>,
+    /// Jobs paused at a human/visual review gate awaiting approval or rejection.
+    pub awaiting_review: Vec<Attempt>,
     /// Terminal dependency skips, including those from earlier evaluations.
     pub skipped: BTreeSet<String>,
     /// Running attempts requiring cancellation until acknowledged.
@@ -228,7 +231,9 @@ impl Plan {
                 Condition::Failure if !failed => Gate::Skip,
                 _ => Gate::Open,
             };
-            if let Some(State::Running(n) | State::Finished(n, _)) = snapshot.jobs.get(id)
+            if let Some(
+                State::Running(n) | State::AwaitingReview(n) | State::Finished(n, _),
+            ) = snapshot.jobs.get(id)
                 && (!(1..=job.max_attempts).contains(n) || gate != Gate::Open)
             {
                 return Err(format!("invalid attempt or unmet dependencies: {id} #{n}"));
@@ -263,6 +268,7 @@ impl Plan {
         let mut decision = Decision {
             next: snapshot.clone(),
             ready: Vec::new(),
+            awaiting_review: Vec::new(),
             skipped: BTreeSet::new(),
             cancel: Vec::new(),
             complete: running == 0,
@@ -276,6 +282,21 @@ impl Plan {
                             id: id.clone(),
                             number,
                         });
+                    }
+                    continue;
+                }
+                Some(State::AwaitingReview(number)) => {
+                    if snapshot.cancelled {
+                        decision
+                            .next
+                            .jobs
+                            .insert(id.clone(), State::Finished(number, Outcome::Cancelled));
+                    } else {
+                        decision.awaiting_review.push(Attempt {
+                            id: id.clone(),
+                            number,
+                        });
+                        decision.complete = false;
                     }
                     continue;
                 }
@@ -304,6 +325,49 @@ impl Plan {
             }
         }
         Ok(decision)
+    }
+
+    /// Transition a running attempt into a paused review gate without holding a worker slot.
+    pub fn pause_for_review(&self, snapshot: &Snapshot, attempt: &Attempt) -> CiResult<Snapshot> {
+        self.evaluate(snapshot)?;
+        if snapshot.jobs.get(&attempt.id) != Some(&State::Running(attempt.number)) {
+            return Err(format!("stale attempt {} #{}", attempt.id, attempt.number));
+        }
+        if snapshot.cancelled {
+            return Err("run cancelled".into());
+        }
+        let mut next = snapshot.clone();
+        next.jobs
+            .insert(attempt.id.clone(), State::AwaitingReview(attempt.number));
+        Ok(next)
+    }
+
+    /// Settle a paused review gate as approved (Succeeded) or rejected (Failed).
+    pub fn settle_review(
+        &self,
+        snapshot: &Snapshot,
+        attempt: &Attempt,
+        approved: bool,
+    ) -> CiResult<Snapshot> {
+        self.evaluate(snapshot)?;
+        if snapshot.jobs.get(&attempt.id) != Some(&State::AwaitingReview(attempt.number)) {
+            return Err(format!(
+                "job {} #{} is not awaiting review",
+                attempt.id, attempt.number
+            ));
+        }
+        if snapshot.cancelled {
+            return Err("run cancelled".into());
+        }
+        let outcome = if approved {
+            Outcome::Succeeded
+        } else {
+            Outcome::Failed
+        };
+        let mut next = snapshot.clone();
+        next.jobs
+            .insert(attempt.id.clone(), State::Finished(attempt.number, outcome));
+        Ok(next)
     }
 
     /// Only the current running attempt can finish. Once cancellation wins,

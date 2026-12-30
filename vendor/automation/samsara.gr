@@ -10,6 +10,10 @@ block Job {
     at_most_one max_attempts
     clause step <operation: Call>
     clause check <task: lint_core | lint_sim | test_core | test_sim | lint | test | fmt | clippy>
+    clause produces <artifact: String>
+    clause consumes <artifact: String>
+    clause review <mode: visual | manual>
+    at_most_one review
 }
 syntax rustci {
     clause suite <profile: stasis | workspace | rust>

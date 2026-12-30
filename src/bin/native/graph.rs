@@ -68,11 +68,12 @@ fn compatible(
         slots.get(node).is_some_and(|slot| {
             job.steps.iter().all(|step| {
                 let tool = &step.argv[0];
-                if local {
+                let has_tool = if local {
                     slot.executable(tool).is_some()
                 } else {
                     slot.offers(tool)
-                }
+                };
+                has_tool && slot.has_traits(&step.requires_traits)
             })
         })
     })
@@ -151,8 +152,12 @@ pub(super) async fn cli(rt: &StasisRuntime, args: &[String]) -> Result<()> {
         [op, repo, commit, limit] if op == "graph-submit" => {
             let registry = registry()?;
             let pin = registry.pin(repo, commit)?;
-            let (graph, _, _) = compile(&pin, limit.parse()?)?;
-            println!("{}", rt.enqueue_job(graph).submit().await?.id());
+            let (graph, plan, _) = compile(&pin, limit.parse()?)?;
+            let mut builder = rt.enqueue_job(graph);
+            if plan.jobs.iter().any(|j| j.review.is_some()) {
+                builder = builder.retry(RetryPolicy::exponential(10));
+            }
+            println!("{}", builder.submit().await?.id());
         }
         [op, name, hosts @ ..] if op == "graph-fleet" => {
             fleet::coordinate(rt, name, hosts, false).await?
@@ -188,6 +193,77 @@ pub(super) async fn cli(rt: &StasisRuntime, args: &[String]) -> Result<()> {
                 check,
             )?;
         }
+        [op, id, job, number, rel_path] if op == "graph-artifact" => {
+            let row = rt
+                .attach_job::<Graph>(id)
+                .await?
+                .job()
+                .await?
+                .context("unknown graph")?;
+            let graph = serde_json::from_value(
+                serde_json::from_str::<Value>(&row.payload_ref)?["payload"].take(),
+            )?;
+            evidence::retrieve_artifact(
+                id,
+                graph,
+                resume(row.progress_json.as_deref())?,
+                job,
+                number.parse()?,
+                rel_path,
+            )?;
+        }
+        [op, id, job_id, verdict, rest @ ..] if op == "graph-review" => {
+            let approved = match verdict.as_str() {
+                "approve" => true,
+                "reject" => false,
+                _ => anyhow::bail!("expected approve or reject"),
+            };
+            let mut reviewer = None;
+            let mut note = None;
+            let mut iter = rest.iter();
+            while let Some(flag) = iter.next() {
+                match flag.as_str() {
+                    "--reviewer" => {
+                        reviewer = Some(iter.next().context("missing --reviewer value")?.clone());
+                    }
+                    "--note" => {
+                        note = Some(iter.next().context("missing --note value")?.clone());
+                    }
+                    other => anyhow::bail!("unknown review flag {other}"),
+                }
+            }
+            let row = rt
+                .attach_job::<Graph>(id)
+                .await?
+                .job()
+                .await?
+                .context("unknown graph")?;
+            let progress = resume(row.progress_json.as_deref())?;
+            let Some(&State::AwaitingReview(number)) = progress.snapshot.jobs.get(job_id) else {
+                anyhow::bail!("job {job_id} in {id} is not awaiting review");
+            };
+            write_review_decision(
+                id,
+                job_id,
+                number,
+                &StoredReviewDecision {
+                    approved,
+                    reviewer: reviewer.clone(),
+                    note: note.clone(),
+                },
+            )?;
+            println!(
+                "{}",
+                json!({
+                    "run": id,
+                    "job": job_id,
+                    "attempt": number,
+                    "decision": if approved { "approved" } else { "rejected" },
+                    "reviewer": reviewer,
+                    "note": note,
+                })
+            );
+        }
         [op, id] if op == "graph-status" || op == "graph-cancel" => {
             let handle = rt.attach_job::<Graph>(id).await?;
             if op == "graph-cancel" {
@@ -209,10 +285,150 @@ pub(super) async fn cli(rt: &StasisRuntime, args: &[String]) -> Result<()> {
             );
         }
         _ => anyhow::bail!(
-            "graph-submit REPO FULL_OID LIMIT | graph-work NAME | graph-fleet/graph-local NAME NODE... | graph-status ID | graph-cancel ID | graph-log/graph-result ID JOB DAG_ATTEMPT CHECK"
+            "graph-submit REPO FULL_OID LIMIT | graph-work NAME | graph-fleet/graph-local NAME NODE... | graph-status ID | graph-cancel ID | graph-log/graph-result ID JOB DAG_ATTEMPT CHECK | graph-artifact ID JOB DAG_ATTEMPT REL_PATH | graph-review ID JOB approve|reject [--reviewer NAME] [--note TEXT]"
         ),
     }
     Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct PublishedArtifact {
+    pub rel_path: String,
+    pub media_type: String,
+    pub reference: ArtifactReference,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct ReviewDecision {
+    pub mode: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredReviewDecision {
+    pub approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+fn review_file(run_id: &str, job_id: &str, attempt: u32) -> Result<PathBuf> {
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            && !matches!(s, "." | "..")
+    };
+    ensure!(valid_part(run_id) && valid_part(job_id) && attempt > 0, "invalid review key");
+    Ok(env::current_dir()?
+        .join("reviews")
+        .join(run_id)
+        .join(format!("{job_id}-{attempt}.json")))
+}
+
+pub(super) fn load_review_decision(
+    run_id: &str,
+    job_id: &str,
+    attempt: u32,
+) -> Result<Option<StoredReviewDecision>> {
+    let path = review_file(run_id, job_id, attempt)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = operator_file(&path)?;
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+fn write_review_decision(
+    run_id: &str,
+    job_id: &str,
+    attempt: u32,
+    decision: &StoredReviewDecision,
+) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let path = review_file(run_id, job_id, attempt)?;
+    if let Some(existing) = load_review_decision(run_id, job_id, attempt)? {
+        ensure!(existing == *decision, "conflicting review decision already recorded");
+        return Ok(());
+    }
+    let root = env::current_dir()?.join("reviews");
+    if !root.exists() {
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+    }
+    let run_dir = root.join(run_id);
+    if !run_dir.exists() {
+        fs::DirBuilder::new().mode(0o700).create(&run_dir)?;
+    }
+    let tmp = run_dir.join(format!(".{job_id}-{attempt}.tmp"));
+    let bytes = serde_json::to_vec_pretty(decision)?;
+    fs::write(&tmp, &bytes)?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn settle_pending_reviews(
+    run_id: &str,
+    dag: &dag::Plan,
+    progress: &mut Progress,
+) -> Result<bool> {
+    let pending: Vec<Attempt> = progress
+        .snapshot
+        .jobs
+        .iter()
+        .filter_map(|(id, state)| match state {
+            State::AwaitingReview(n) => Some(Attempt {
+                id: id.clone(),
+                number: *n,
+            }),
+            _ => None,
+        })
+        .collect();
+    let mut changed = false;
+    for attempt in pending {
+        let Some(decision) = load_review_decision(run_id, &attempt.id, attempt.number)? else {
+            continue;
+        };
+        progress.snapshot = dag
+            .settle_review(&progress.snapshot, &attempt, decision.approved)
+            .map_err(anyhow::Error::msg)?;
+        if let Some(record) = progress
+            .history
+            .iter_mut()
+            .rev()
+            .find(|r| r.attempt == attempt)
+        {
+            record.state = if decision.approved {
+                "Succeeded".into()
+            } else {
+                "Failed".into()
+            };
+            let mode = record
+                .review
+                .as_ref()
+                .map(|r| r.mode.clone())
+                .unwrap_or_else(|| "manual".into());
+            record.review = Some(ReviewDecision {
+                mode,
+                status: if decision.approved {
+                    "approved".into()
+                } else {
+                    "rejected".into()
+                },
+                reviewer: decision.reviewer,
+                note: decision.note,
+            });
+        }
+        changed = true;
+    }
+    Ok(changed)
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -229,6 +445,10 @@ struct Record {
     dir: PathBuf,
     state: String,
     steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    artifacts: Vec<PublishedArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review: Option<ReviewDecision>,
 }
 #[derive(Serialize, Deserialize)]
 struct Step {
@@ -263,19 +483,29 @@ impl Progress {
     }
 }
 
+enum RunOutcome {
+    Complete(String),
+    AwaitingReview,
+}
+
 struct Runner(String);
 #[async_trait]
 impl JobConsumer<Graph> for Runner {
     async fn consume(&self, graph: Graph, c: JobContext) -> JobResult<String> {
         #[cfg(not(test))]
         verify_unit(&self.0).map_err(|e| JobConsumeError::Fatal(e.to_string()))?;
-        run(&self.0, graph, &c)
-            .await
-            .map_err(|e| JobConsumeError::Fatal(format!("{e:#}")))
+        match run(&self.0, graph, &c).await {
+            Ok(RunOutcome::Complete(out)) => Ok(out),
+            Ok(RunOutcome::AwaitingReview) => Err(JobConsumeError::Retry {
+                after: Some(Duration::ZERO),
+                message: "awaiting review".into(),
+            }),
+            Err(e) => Err(JobConsumeError::Fatal(format!("{e:#}"))),
+        }
     }
 }
 
-async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
+async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<RunOutcome> {
     c.heartbeat().await?;
     let registry = registry()?;
     let pin = registry.pin(&graph.repo, &graph.commit)?;
@@ -290,6 +520,9 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
         .context("missing graph")?;
     let mut progress = resume(job.progress_json.as_deref())?;
     progress.retire("Interrupted", Outcome::Failed);
+    if settle_pending_reviews(&c.job_id, &dag, &mut progress)? {
+        c.progress(&progress).await?;
+    }
     let publisher = evidence::Publisher::new(&graph, &pin, &c.job_id)?;
     if let Some(slots) = inventory(&graph)? {
         ensure!(
@@ -330,6 +563,24 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
                 c.progress(&progress).await?;
                 continue;
             }
+            if reason == "Succeeded" {
+                let src_dir = record.dir.join("src");
+                publisher.publish_artifacts_from(record, spec, &src_dir)?;
+                if let Some(mode) = &spec.review {
+                    record.state = "AwaitingReview".into();
+                    record.review = Some(ReviewDecision {
+                        mode: mode.clone(),
+                        status: "pending".into(),
+                        reviewer: None,
+                        note: None,
+                    });
+                    progress.snapshot = dag
+                        .pause_for_review(&progress.snapshot, &record.attempt)
+                        .map_err(anyhow::Error::msg)?;
+                    c.progress(&progress).await?;
+                    continue;
+                }
+            }
             record.state = reason.into();
             let outcome = if reason == "Succeeded" {
                 Outcome::Succeeded
@@ -340,6 +591,9 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
                 .finish(&progress.snapshot, &record.attempt, outcome)
                 .map_err(anyhow::Error::msg)?;
             // Settle before any other attempt can fail preparation or stall.
+            c.progress(&progress).await?;
+        }
+        if settle_pending_reviews(&c.job_id, &dag, &mut progress)? {
             c.progress(&progress).await?;
         }
         let decision = dag
@@ -361,6 +615,8 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
                 native_attempt: c.attempt,
                 state: "Running".into(),
                 steps: vec![],
+                artifacts: vec![],
+                review: None,
             });
         }
         if first < progress.history.len() || decision.complete {
@@ -368,24 +624,54 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<String> {
         }
         if decision.complete {
             ensure!(outcome == Some(Outcome::Succeeded), "graph failed");
-            return Ok(serde_json::to_string(&progress)?);
+            return Ok(RunOutcome::Complete(serde_json::to_string(&progress)?));
         }
         for index in first..progress.history.len() {
-            let record = &mut progress.history[index];
+            let attempt = progress.history[index].attempt.clone();
             let spec = plan
                 .jobs
                 .iter()
-                .find(|j| j.id == record.attempt.id)
+                .find(|j| j.id == attempt.id)
                 .context("missing job")?;
-            let src = record.dir.join("src");
-            fs::create_dir(&record.dir)?;
+            if spec.steps.is_empty()
+                && let Some(mode) = &spec.review
+            {
+                let consumed_refs = evidence::Publisher::collect_consumed_refs(&progress, spec)?;
+                let record = &mut progress.history[index];
+                record.artifacts = consumed_refs;
+                record.state = "AwaitingReview".into();
+                record.review = Some(ReviewDecision {
+                    mode: mode.clone(),
+                    status: "pending".into(),
+                    reviewer: None,
+                    note: None,
+                });
+                progress.snapshot = dag
+                    .pause_for_review(&progress.snapshot, &attempt)
+                    .map_err(anyhow::Error::msg)?;
+                c.progress(&progress).await?;
+                continue;
+            }
+            let dir = progress.history[index].dir.clone();
+            let src = dir.join("src");
+            fs::create_dir(&dir)?;
             fs::create_dir(&src)?;
-            fs::create_dir(record.dir.join("tmp"))?;
+            fs::create_dir(dir.join("tmp"))?;
             let current = registry_from_disk(&graph, &plan)?;
             let pinned = current.pin(&graph.repo, &graph.commit)?;
             source::verify(&pinned, Some(&src))?;
+            publisher.stage_consumed(&progress, spec, &src)?;
+            let record = &mut progress.history[index];
             active.push(start(&graph, c, index, record, &spec.steps[0]).await?);
             c.progress(&progress).await?;
+        }
+        if active.is_empty() && !decision.awaiting_review.is_empty() {
+            if settle_pending_reviews(&c.job_id, &dag, &mut progress)? {
+                c.progress(&progress).await?;
+                continue;
+            }
+            c.progress(&progress).await?;
+            return Ok(RunOutcome::AwaitingReview);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }

@@ -25,14 +25,20 @@ def number(value):
 def error(value):
     if value is None:
         return None
-    if value in ('graph failed', 'job cancelled', 'lease expired; recovered as retryable failure'):
+    if value in (
+        'graph failed',
+        'job cancelled',
+        'awaiting review',
+        'lease expired; recovered as retryable failure',
+    ):
         return value
     return 'error (detail withheld)'
 
 
 def timestamp(value):
     if value is not None:
-        date = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        normalized = re.sub(r'(\.\d{6})\d+', r'\1', value.replace('Z', '+00:00'))
+        date = datetime.fromisoformat(normalized)
         require(date.tzinfo is not None)
         return date.astimezone(timezone.utc).isoformat(timespec='microseconds')
 
@@ -65,6 +71,24 @@ def native(a):
                 duration_ms=None if duration is None else number(duration))
 
 
+def review_info(obj):
+    rev = obj.get('review')
+    if not isinstance(rev, dict):
+        return None
+    mode = rev.get('mode')
+    status = rev.get('status')
+    if mode not in ('visual', 'manual') or status not in ('pending', 'approved', 'rejected'):
+        return None
+    reviewer = rev.get('reviewer')
+    safe_reviewer = None
+    if isinstance(reviewer, str) and reviewer:
+        try:
+            safe_reviewer = label(reviewer)
+        except ValueError:
+            safe_reviewer = None
+    return dict(mode=mode, status=status, reviewer=safe_reviewer)
+
+
 def project(data):
     sub, progress = data['submission'], data['progress']
     require(re.fullmatch('[0-9a-f]{40}([0-9a-f]{24})?', sub['commit']))
@@ -92,13 +116,19 @@ def project(data):
         jobs[key]['state'] = 'Skipped'
     for key, current in progress['snapshot']['jobs'].items():
         require(jobs[key]['state'] != 'Skipped')
-        jobs[key]['state'] = 'Running' if 'Running' in current else label(current['Finished'][1])
+        if 'Running' in current:
+            jobs[key]['state'] = 'Running'
+        elif 'AwaitingReview' in current:
+            jobs[key]['state'] = 'AwaitingReview'
+        else:
+            jobs[key]['state'] = label(current['Finished'][1])
     for record in progress['history']:
         attempt = record['attempt']
         jobs[attempt['id']]['attempts'].append(dict(
             number=number(attempt['number']), worker=label(record['worker']),
             native=number(record['native_attempt']), state=label(record['state']),
-            steps=list(map(step, record['steps'])), artifacts=refs(record)))
+            steps=list(map(step, record['steps'])), artifacts=refs(record),
+            review=review_info(record)))
 
     attempts = list(map(native, data['attempts']))
     start = min((a['start'] for a in attempts if a['start']), default=None)

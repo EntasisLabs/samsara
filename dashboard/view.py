@@ -9,11 +9,11 @@ def text(value):
 
 def badge(state):
     tone = 'neutral'
-    if state == 'Succeeded':
+    if state in ('Succeeded', 'approved'):
         tone = 'good'
-    elif state in ('Failed', 'DeadLetter', 'FatalFailure', 'TimedOut', 'LogLimit'):
+    elif state in ('Failed', 'DeadLetter', 'FatalFailure', 'TimedOut', 'LogLimit', 'rejected'):
         tone = 'bad'
-    elif state in ('Running', 'Interrupted', 'RetryableFailure'):
+    elif state in ('Running', 'AwaitingReview', 'Interrupted', 'RetryableFailure', 'pending'):
         tone = 'warn'
     return f'<b class="{tone}">{text(state)}</b>'
 
@@ -46,8 +46,13 @@ def attempt(a):
         cache = s['cache'] or 'unreported'
         rows.append(f"<li>{text(s['check'])} · exit {text(s['exit'])} · {s['elapsed_ms']} ms"
                     f" · {log} · {result} · cache: {cache} · {artifacts(s)}</li>")
+    rev = a.get('review')
+    rev_html = ''
+    if rev:
+        who = f" by {text(rev['reviewer'])}" if rev.get('reviewer') else ''
+        rev_html = f" · {text(rev['mode'])} review: {badge(rev['status'])}{who}"
     return (f"<p>#{a['number']} {badge(a['state'])} {text(a['worker'])} · native #{a['native']}"
-            f" · {artifacts(a)}</p><ul>{''.join(rows)}</ul>")
+            f" · {artifacts(a)}{rev_html}</p><ul>{''.join(rows)}</ul>")
 
 
 def graph(run, index):

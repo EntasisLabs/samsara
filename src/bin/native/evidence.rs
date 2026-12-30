@@ -14,6 +14,8 @@ use std::{
     process::Command,
 };
 
+const MAX_ARTIFACT_PAYLOAD: usize = 32 << 20;
+
 fn store(create: bool) -> Result<Store> {
     let root = env::current_dir()?.join("graph-store");
     if create
@@ -26,8 +28,8 @@ fn store(create: bool) -> Result<Store> {
         &root,
         Quota {
             max_entries: 4096,
-            max_payload: LOG_PREFIX,
-            max_bytes: 256 << 20,
+            max_payload: MAX_ARTIFACT_PAYLOAD,
+            max_bytes: 512 << 20,
         },
         Quota {
             max_entries: 512,
@@ -35,6 +37,36 @@ fn store(create: bool) -> Result<Store> {
             max_bytes: 4 << 20,
         },
     )?)
+}
+
+pub(super) fn artifact_storage_name(attempt_number: u32, rel_path: &str) -> String {
+    let digest = format!("{:x}", Sha256::digest(rel_path.as_bytes()));
+    format!("{attempt_number}-art-{}", &digest[..16])
+}
+
+pub(super) fn media_type_for(rel_path: &str) -> &'static str {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".glb") {
+        "model/gltf-binary"
+    } else if lower.ends_with(".gltf") {
+        "model/gltf+json"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else if lower.ends_with(".md") {
+        "text/markdown"
+    } else if lower.ends_with(".txt") || lower.ends_with(".log") {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
 }
 fn hash(value: impl serde::Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&value)?)))
@@ -182,6 +214,124 @@ impl<'a> Publisher<'a> {
         );
         Ok(())
     }
+
+    /// Publish every declared `produces` file from `src_dir` into the verified artifact store.
+    pub(super) fn publish_artifacts_from(
+        &self,
+        record: &mut Record,
+        spec: &planner::PlannedJob,
+        src_dir: &std::path::Path,
+    ) -> Result<()> {
+        if spec.produces.is_empty() {
+            return Ok(());
+        }
+        let id = Attempt {
+            run_id: self.run,
+            job_id: &record.attempt.id,
+            attempt: record.native_attempt,
+        };
+        for rel_path in &spec.produces {
+            ensure!(
+                rust_ci_engine::automation::valid_rel_path(rel_path, &[]),
+                "invalid produces path {rel_path:?}"
+            );
+            let full = src_dir.join(rel_path);
+            let meta = fs::symlink_metadata(&full)
+                .with_context(|| format!("missing produced artifact {rel_path}"))?;
+            ensure!(meta.is_file(), "produced artifact must be a regular file: {rel_path}");
+            let bytes = fs::read(&full)?;
+            let name = artifact_storage_name(record.attempt.number, rel_path);
+            let reference = self.store.put_artifact(id, &name, &bytes)?;
+            record.artifacts.push(super::PublishedArtifact {
+                rel_path: rel_path.clone(),
+                media_type: media_type_for(rel_path).into(),
+                reference,
+            });
+        }
+        Ok(())
+    }
+
+    /// Find the latest succeeded upstream PublishedArtifact matching `rel_path`.
+    pub(super) fn find_upstream_artifact<'b>(
+        progress: &'b Progress,
+        rel_path: &str,
+    ) -> Result<&'b super::PublishedArtifact> {
+        progress
+            .history
+            .iter()
+            .rev()
+            .filter(|r| r.state == "Succeeded")
+            .flat_map(|r| r.artifacts.iter())
+            .find(|a| a.rel_path == rel_path)
+            .with_context(|| format!("missing upstream produced artifact {rel_path}"))
+    }
+
+    /// Stage every declared `consumes` artifact from verified upstream records into `dest_dir`.
+    pub(super) fn stage_consumed(
+        &self,
+        progress: &Progress,
+        spec: &planner::PlannedJob,
+        dest_dir: &std::path::Path,
+    ) -> Result<()> {
+        for rel_path in &spec.consumes {
+            ensure!(
+                rust_ci_engine::automation::valid_rel_path(rel_path, &[]),
+                "invalid consumes path {rel_path:?}"
+            );
+            let art = Self::find_upstream_artifact(progress, rel_path)?;
+            let bytes = self.store.read_artifact(&art.reference)?;
+            let out = dest_dir.join(rel_path);
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&out, &bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Collect verified PublishedArtifact references for all consumed paths (used by pure review gates).
+    pub(super) fn collect_consumed_refs(
+        progress: &Progress,
+        spec: &planner::PlannedJob,
+    ) -> Result<Vec<super::PublishedArtifact>> {
+        let mut out = Vec::new();
+        for rel_path in &spec.consumes {
+            out.push(Self::find_upstream_artifact(progress, rel_path)?.clone());
+        }
+        Ok(out)
+    }
+}
+
+pub(super) fn retrieve_artifact(
+    run: &str,
+    graph: Graph,
+    progress: Progress,
+    job: &str,
+    number: u32,
+    rel_path: &str,
+) -> Result<()> {
+    let registry = super::registry()?;
+    let pin = registry.pin(&graph.repo, &graph.commit)?;
+    let (fresh, _, _) = super::compile(&pin, graph.limit)?;
+    ensure!(fresh == graph, "pinned plan drift");
+    let record = progress
+        .history
+        .iter()
+        .find(|r| r.attempt.id == job && r.attempt.number == number)
+        .context("unknown graph attempt")?;
+    let artifact = record
+        .artifacts
+        .iter()
+        .find(|a| a.rel_path == rel_path)
+        .with_context(|| format!("unknown artifact {rel_path}"))?;
+    ensure!(
+        artifact.reference.path.starts_with(&format!("v1/{run}/")),
+        "artifact run mismatch"
+    );
+    let store = store(false)?;
+    let bytes = store.read_artifact(&artifact.reference)?;
+    std::io::stdout().lock().write_all(&bytes)?;
+    Ok(())
 }
 
 pub(super) fn retrieve(

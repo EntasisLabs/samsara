@@ -43,6 +43,9 @@ pub fn lower(
         jobs: vec![],
         conditions: BTreeMap::new(),
         steps: BTreeMap::new(),
+        produces: BTreeMap::new(),
+        consumes: BTreeMap::new(),
+        reviews: BTreeMap::new(),
     };
     for item in &pipeline.items {
         let Item::Clause {
@@ -60,6 +63,9 @@ pub fn lower(
             ..Default::default()
         };
         let mut steps = Vec::new();
+        let mut produced = Vec::new();
+        let mut consumed = Vec::new();
+        let mut review_mode: Option<String> = None;
         for child in children {
             let Item::Clause { clause, slots, .. } = child else {
                 bail!("invalid job clause")
@@ -81,13 +87,74 @@ pub fn lower(
                         .map_err(anyhow::Error::msg)?;
                     steps.push(step);
                 }
+                ("produces", Some(Slot::Literal(v))) => {
+                    let path: String = serde_json::from_value(v.clone())?;
+                    ensure!(
+                        automation::valid_rel_path(&path, &[]) && !produced.contains(&path),
+                        "invalid or duplicate produces path {path:?}"
+                    );
+                    produced.push(path);
+                }
+                ("consumes", Some(Slot::Literal(v))) => {
+                    let path: String = serde_json::from_value(v.clone())?;
+                    ensure!(
+                        automation::valid_rel_path(&path, &[]) && !consumed.contains(&path),
+                        "invalid or duplicate consumes path {path:?}"
+                    );
+                    consumed.push(path);
+                }
+                ("review", Some(Slot::Literal(v))) => {
+                    let mode: String = serde_json::from_value(v.clone())?;
+                    ensure!(
+                        matches!(mode.as_str(), "visual" | "manual") && review_mode.is_none(),
+                        "invalid or duplicate review mode {mode:?}"
+                    );
+                    review_mode = Some(mode);
+                }
                 _ => bail!("unsupported clause {clause}"),
             }
         }
-        ensure!(!steps.is_empty(), "empty job");
+        ensure!(!steps.is_empty() || review_mode.is_some(), "empty job");
+        if !produced.is_empty() {
+            plan.produces.insert(id.clone(), produced);
+        }
+        if !consumed.is_empty() {
+            plan.consumes.insert(id.clone(), consumed);
+        }
+        if let Some(mode) = review_mode {
+            plan.reviews.insert(id.clone(), mode);
+        }
         plan.jobs.push(job);
         plan.steps.insert(id, steps);
     }
     plan.schedule()?;
+    // Verify every consumed artifact is produced by an ancestor dependency in the DAG.
+    let by_id: BTreeMap<&str, &dag::Job> = plan.jobs.iter().map(|j| (j.id.as_str(), j)).collect();
+    for (job_id, consumed) in &plan.consumes {
+        let mut ancestors = BTreeSet::new();
+        let mut stack: Vec<&str> = by_id[job_id.as_str()]
+            .needs
+            .iter()
+            .map(String::as_str)
+            .collect();
+        while let Some(dep) = stack.pop() {
+            if ancestors.insert(dep) {
+                if let Some(dep_job) = by_id.get(dep) {
+                    stack.extend(dep_job.needs.iter().map(String::as_str));
+                }
+            }
+        }
+        for artifact in consumed {
+            let supplied = ancestors.iter().any(|anc| {
+                plan.produces
+                    .get(*anc)
+                    .is_some_and(|list| list.contains(artifact))
+            });
+            ensure!(
+                supplied,
+                "job {job_id}: consumed artifact {artifact:?} is not produced by any upstream dependency"
+            );
+        }
+    }
     Ok(plan)
 }

@@ -1,0 +1,34 @@
+{
+  "cpu-worker-1": {
+    "os": "linux",
+    "arch": "x86_64",
+    "idle": true,
+    "traits": ["cpu"],
+    "tools": {
+      "rndr_script": {
+        "path": "/usr/local/bin/rndr-script",
+        "sha256": "<sha256-of-rndr-script>"
+      },
+      "samsara_asset_validate": {
+        "path": "/usr/local/bin/samsara-asset-validate",
+        "sha256": "<sha256-of-samsara-asset-validate>"
+      }
+    }
+  },
+  "gpu-worker-1": {
+    "os": "linux",
+    "arch": "x86_64",
+    "idle": true,
+    "traits": ["cpu", "gpu"],
+    "tools": {
+      "rndr_script": {
+        "path": "/usr/local/bin/rndr-script",
+        "sha256": "<sha256-of-rndr-script>"
+      },
+      "samsara_asset_validate": {
+        "path": "/usr/local/bin/samsara-asset-validate",
+        "sha256": "<sha256-of-samsara-asset-validate>"
+      }
+    }
+  }
+}

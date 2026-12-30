@@ -1,0 +1,46 @@
+{
+  "sdk": 1,
+  "id": "rndr",
+  "version": "1.0.0",
+  "operations": [
+    {
+      "name": "rndr_check",
+      "tool": "rndr_script",
+      "parameters": [
+        { "name": "file", "type": "relpath", "extensions": [".gr"] }
+      ],
+      "args": ["check", { "param": "file" }]
+    },
+    {
+      "name": "rndr_build",
+      "tool": "rndr_script",
+      "parameters": [
+        { "name": "file", "type": "relpath", "extensions": [".gr"] },
+        { "name": "out", "type": "relpath", "default": "dist" }
+      ],
+      "args": ["build", { "param": "file" }, { "param": "out", "flag": "--out" }]
+    },
+    {
+      "name": "rndr_render",
+      "tool": "rndr_script",
+      "requires_traits": ["gpu"],
+      "parameters": [
+        { "name": "file", "type": "relpath", "extensions": [".gr"] },
+        { "name": "out", "type": "relpath", "default": "renders" },
+        { "name": "width", "type": "int", "min": 64, "max": 4096, "default": 960 },
+        { "name": "height", "type": "int", "min": 64, "max": 4096, "default": 640 },
+        { "name": "scene", "type": "ident", "required": false },
+        { "name": "sheet", "type": "relpath", "extensions": [".png"], "required": false }
+      ],
+      "args": [
+        "render",
+        { "param": "file" },
+        { "param": "out", "flag": "--out" },
+        { "param": "width", "flag": "--width" },
+        { "param": "height", "flag": "--height" },
+        { "param": "scene", "flag": "--scene" },
+        { "param": "sheet", "flag": "--sheet" }
+      ]
+    }
+  ]
+}
