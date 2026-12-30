@@ -155,7 +155,7 @@ pub(super) async fn cli(rt: &StasisRuntime, args: &[String]) -> Result<()> {
             let (graph, plan, _) = compile(&pin, limit.parse()?)?;
             let mut builder = rt.enqueue_job(graph);
             if plan.jobs.iter().any(|j| j.review.is_some()) {
-                builder = builder.retry(RetryPolicy::exponential(10));
+                builder = builder.retry(RetryPolicy::exponential(1000));
             }
             println!("{}", builder.submit().await?.id());
         }
@@ -252,6 +252,9 @@ pub(super) async fn cli(rt: &StasisRuntime, args: &[String]) -> Result<()> {
                     note: note.clone(),
                 },
             )?;
+            // If review polling previously exhausted Stasis retries and dead-lettered
+            // the run, replay it back to Enqueued so the recorded verdict settles it.
+            let _ = rt.replay_dead_letter(id).await?;
             println!(
                 "{}",
                 json!({
