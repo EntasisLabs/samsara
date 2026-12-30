@@ -19,11 +19,11 @@ fn main() -> Result<()> {
 fn run(src: &str, file: &str, policy: &str, out: &Path) -> Result<()> {
     let admission = Admission::read(file.as_ref(), policy.as_ref(), src.as_ref())?;
     ensure!(
-        admission.plan.reviews.is_empty(),
+        admission.plan().reviews.is_empty(),
         "review gates require the native graph runner (graph-work / graph-local)"
     );
     ensure!(
-        admission.plan.produces.is_empty() && admission.plan.consumes.is_empty(),
+        admission.plan().produces.is_empty() && admission.plan().consumes.is_empty(),
         "declared produces/consumes artifacts require the native graph runner (graph-work / graph-local)"
     );
     let graph = admission.schedule()?;

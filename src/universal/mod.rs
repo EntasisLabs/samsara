@@ -181,6 +181,9 @@ impl Admission {
             })
             .map(|(name, _)| name.as_str())
     }
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
 }
 
 impl Slot {

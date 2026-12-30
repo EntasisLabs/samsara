@@ -292,7 +292,7 @@ impl<'a> Publisher<'a> {
         Ok(())
     }
 
-    fn ancestors_of(plan: &planner::Plan, job_id: &str) -> std::collections::BTreeSet<String> {
+    fn ancestors_of(plan: &planner::GraphPlan, job_id: &str) -> std::collections::BTreeSet<String> {
         let mut seen = std::collections::BTreeSet::new();
         let mut stack: Vec<&str> = plan
             .jobs
@@ -314,7 +314,7 @@ impl<'a> Publisher<'a> {
 
     /// Find the latest succeeded ancestor PublishedArtifact matching `rel_path`.
     pub(super) fn find_upstream_artifact<'b>(
-        plan: &planner::Plan,
+        plan: &planner::GraphPlan,
         progress: &'b Progress,
         consumer_id: &str,
         rel_path: &str,
@@ -333,7 +333,7 @@ impl<'a> Publisher<'a> {
     /// Stage every declared `consumes` artifact from verified upstream records into `dest_dir`.
     pub(super) fn stage_consumed(
         &self,
-        plan: &planner::Plan,
+        plan: &planner::GraphPlan,
         progress: &Progress,
         spec: &planner::PlannedJob,
         dest_dir: &std::path::Path,
@@ -356,7 +356,7 @@ impl<'a> Publisher<'a> {
 
     /// Collect verified PublishedArtifact references for all consumed paths (used by pure review gates).
     pub(super) fn collect_consumed_refs(
-        plan: &planner::Plan,
+        plan: &planner::GraphPlan,
         progress: &Progress,
         spec: &planner::PlannedJob,
     ) -> Result<Vec<super::PublishedArtifact>> {
