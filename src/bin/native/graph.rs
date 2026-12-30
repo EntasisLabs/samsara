@@ -581,23 +581,28 @@ async fn run(worker: &str, graph: Graph, c: &JobContext) -> Result<RunOutcome> {
                 c.progress(&progress).await?;
                 continue;
             }
+            let mut reason = reason;
             if reason == "Succeeded" {
                 let src_dir = record.dir.join("src");
-                publisher.publish_artifacts_from(record, spec, &src_dir)?;
-                if let Some(mode) = &spec.review {
-                    record.state = "AwaitingReview".into();
-                    record.review = Some(ReviewDecision {
-                        mode: mode.clone(),
-                        status: "pending".into(),
-                        reviewer: None,
-                        note: None,
-                    });
-                    progress.snapshot = dag
-                        .pause_for_review(&progress.snapshot, &record.attempt)
-                        .map_err(anyhow::Error::msg)?;
-                    c.progress(&progress).await?;
-                    continue;
+                if publisher.publish_artifacts_from(record, spec, &src_dir).is_err() {
+                    reason = "Failed";
                 }
+            }
+            if reason == "Succeeded"
+                && let Some(mode) = &spec.review
+            {
+                record.state = "AwaitingReview".into();
+                record.review = Some(ReviewDecision {
+                    mode: mode.clone(),
+                    status: "pending".into(),
+                    reviewer: None,
+                    note: None,
+                });
+                progress.snapshot = dag
+                    .pause_for_review(&progress.snapshot, &record.attempt)
+                    .map_err(anyhow::Error::msg)?;
+                c.progress(&progress).await?;
+                continue;
             }
             record.state = reason.into();
             let outcome = if reason == "Succeeded" {

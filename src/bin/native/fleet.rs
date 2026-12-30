@@ -630,28 +630,34 @@ impl Fleet {
                     .iter()
                     .find(|j| j.id == p.history[i].attempt.id)
                     .context("unknown job")?;
+                let mut reason = reason;
                 let mut paused_review = false;
-                if reason == "Succeeded" {
-                    if self.2 && !spec.produces.is_empty() {
-                        let slot_src = env::current_dir()?
-                            .join(format!("slot-{finished_fence}"))
-                            .join("src");
-                        publisher.publish_artifacts_from(&mut p.history[i], spec, &slot_src)?;
+                if reason == "Succeeded" && self.2 && !spec.produces.is_empty() {
+                    let slot_src = env::current_dir()?
+                        .join(format!("slot-{finished_fence}"))
+                        .join("src");
+                    if publisher
+                        .publish_artifacts_from(&mut p.history[i], spec, &slot_src)
+                        .is_err()
+                    {
+                        reason = "Failed";
                     }
-                    if let Some(mode) = &spec.review {
-                        let r = &mut p.history[i];
-                        r.state = "AwaitingReview".into();
-                        r.review = Some(ReviewDecision {
-                            mode: mode.clone(),
-                            status: "pending".into(),
-                            reviewer: None,
-                            note: None,
-                        });
-                        p.snapshot = dag
-                            .pause_for_review(&p.snapshot, &r.attempt)
-                            .map_err(anyhow::Error::msg)?;
-                        paused_review = true;
-                    }
+                }
+                if reason == "Succeeded"
+                    && let Some(mode) = &spec.review
+                {
+                    let r = &mut p.history[i];
+                    r.state = "AwaitingReview".into();
+                    r.review = Some(ReviewDecision {
+                        mode: mode.clone(),
+                        status: "pending".into(),
+                        reviewer: None,
+                        note: None,
+                    });
+                    p.snapshot = dag
+                        .pause_for_review(&p.snapshot, &r.attempt)
+                        .map_err(anyhow::Error::msg)?;
+                    paused_review = true;
                 }
                 if !paused_review {
                     settle(&mut p, &dag, i, reason)?;
