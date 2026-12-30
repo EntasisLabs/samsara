@@ -72,6 +72,8 @@ def render_review_html(raw, *, native_bin=None, workdir=None, artifact_dir=None)
     reports_html = []
     artifact_rows = []
     review_panels = []
+    seen_images = set()
+    seen_reports = set()
 
     for rec in raw.get('progress', {}).get('history', []):
         att = rec.get('attempt', {})
@@ -104,11 +106,17 @@ def render_review_html(raw, *, native_bin=None, workdir=None, artifact_dir=None)
             media = item.get('media_type', 'application/octet-stream')
             ref = item.get('reference', {})
             size = ref.get('bytes', 0)
-            sha = str(ref.get('sha256', ''))[:16]
+            full_sha = str(ref.get('sha256', ''))
+            sha = full_sha[:16]
             artifact_rows.append(
                 f'<tr><td>{escape(job_id)} #{dag_attempt}</td><td><code>{escape(rel)}</code></td>'
                 f'<td>{escape(media)}</td><td>{size} B</td><td><code>{escape(sha)}</code></td></tr>'
             )
+            key = (rel, full_sha)
+            if media == 'image/png' and key in seen_images:
+                continue
+            if media == 'application/json' and key in seen_reports:
+                continue
             data = fetch_artifact(
                 run_id, job_id, dag_attempt, rel,
                 native_bin=native_bin, workdir=workdir, artifact_dir=artifact_dir,
@@ -116,6 +124,7 @@ def render_review_html(raw, *, native_bin=None, workdir=None, artifact_dir=None)
             if not data:
                 continue
             if media == 'image/png' and data.startswith(PNG_SIG):
+                seen_images.add(key)
                 b64 = base64.b64encode(data).decode('ascii')
                 images_html.append(
                     f'<figure class="card"><figcaption><b>{escape(job_id)}</b> · '
@@ -125,6 +134,7 @@ def render_review_html(raw, *, native_bin=None, workdir=None, artifact_dir=None)
             elif media == 'application/json':
                 card = render_validation_card(rel, data)
                 if card:
+                    seen_reports.add(key)
                     reports_html.append(card)
 
     parts = [

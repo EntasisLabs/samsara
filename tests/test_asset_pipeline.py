@@ -270,6 +270,8 @@ class AssetPipelineTest(unittest.TestCase):
             cwd=root, env=env, capture_output=True, text=True, check=True,
         ).stdout
         self.assertIn('data:image/png;base64,', review_html)
+        self.assertEqual(review_html.count('<figure class="card">'), 1)
+        self.assertEqual(review_html.count('Validation report:'), 1)
         self.assertIn('reports/validation.json', review_html)
         self.assertIn('graph-review', review_html)
         self.assertNotIn('<script', review_html)
