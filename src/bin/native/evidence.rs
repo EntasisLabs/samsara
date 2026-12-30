@@ -32,6 +32,16 @@ fn dir_bytes(path: &std::path::Path) -> u64 {
 }
 
 fn prune_completed_artifact_runs(base: &std::path::Path, current_run: &str) {
+    let Ok(lock) = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(base.join(".gc.lock"))
+    else {
+        return;
+    };
+    if lock.lock().is_err() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(base) else {
         return;
     };
