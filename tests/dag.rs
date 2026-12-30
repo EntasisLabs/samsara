@@ -207,3 +207,39 @@ fn waiting_does_not_block_other_jobs_or_burn_retries() {
     );
     assert_eq!(plan.decide(&failed, 1).unwrap().ready, [attempt("a", 2)]);
 }
+
+#[test]
+fn review_gate_pauses_and_settles() {
+    let plan = Plan::new([
+        job("render", &[]),
+        job("review", &["render"]),
+        job("publish", &["review"]),
+        job("parallel", &[]),
+    ])
+    .unwrap();
+    let d1 = plan.decide(&Snapshot::default(), 2).unwrap();
+    let s1 = plan.finish(&d1.next, &attempt("render", 1), Succeeded).unwrap();
+    let s1 = plan.finish(&s1, &attempt("parallel", 1), Succeeded).unwrap();
+    let d2 = plan.decide(&s1, 1).unwrap();
+    assert_eq!(d2.ready, [attempt("review", 1)]);
+
+    // Pause at review gate: not complete, publish stays blocked.
+    let paused = plan.pause_for_review(&d2.next, &attempt("review", 1)).unwrap();
+    let d_wait = plan.decide(&paused, 1).unwrap();
+    assert!(!d_wait.complete);
+    assert!(d_wait.ready.is_empty());
+    assert_eq!(d_wait.awaiting_review, [attempt("review", 1)]);
+
+    // Approve -> unblocks publish.
+    let approved = plan.settle_review(&paused, &attempt("review", 1), true).unwrap();
+    let d3 = plan.decide(&approved, 1).unwrap();
+    assert_eq!(d3.ready, [attempt("publish", 1)]);
+    let done = plan.finish(&d3.next, &attempt("publish", 1), Succeeded).unwrap();
+    assert!(plan.decide(&done, 1).unwrap().complete);
+
+    // Reject -> skips publish and completes graph.
+    let rejected = plan.settle_review(&paused, &attempt("review", 1), false).unwrap();
+    let d_rej = plan.decide(&rejected, 1).unwrap();
+    assert!(d_rej.complete);
+    assert!(d_rej.skipped.contains("publish"));
+}

@@ -168,6 +168,23 @@ impl Store {
     pub fn read_result(&self, r: &ArtifactReference) -> io::Result<Vec<u8>> {
         self.verify(&r.path, &r.sha256, r.bytes, "result", false)
     }
+    pub fn put_artifact(
+        &self,
+        id: Attempt<'_>,
+        name: &str,
+        data: &[u8],
+    ) -> io::Result<ArtifactReference> {
+        let path = id.key("artifact", name)?;
+        self.publish(&path, data, false, false)?;
+        Ok(ArtifactReference {
+            path,
+            sha256: digest(data),
+            bytes: data.len() as u64,
+        })
+    }
+    pub fn read_artifact(&self, r: &ArtifactReference) -> io::Result<Vec<u8>> {
+        self.verify(&r.path, &r.sha256, r.bytes, "artifact", false)
+    }
     /// Pass the remaining combined step budget. Only the retained prefix is stored.
     pub fn put_log(
         &self,

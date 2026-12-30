@@ -78,6 +78,12 @@ pub struct Plan {
     pub jobs: Vec<dag::Job>,
     conditions: BTreeMap<String, dag::Condition>,
     pub steps: BTreeMap<String, Vec<automation::Plan>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub produces: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub consumes: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviews: BTreeMap<String, String>,
 }
 impl Plan {
     pub fn schedule(&self) -> Result<dag::Plan> {
@@ -98,6 +104,8 @@ pub struct Slot {
     arch: String,
     idle: bool,
     tools: BTreeMap<String, Tool>,
+    #[serde(default)]
+    pub traits: BTreeSet<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,7 +144,8 @@ impl Admission {
         plan.schedule()?;
         for job in &plan.jobs {
             let steps = plan.steps.get(&job.id).context("missing steps")?;
-            ensure!(!steps.is_empty(), "empty job");
+            let is_review = plan.reviews.contains_key(&job.id);
+            ensure!(!steps.is_empty() || is_review, "empty job");
             for step in steps {
                 ensure!(
                     step.argv.first() == Some(&step.tool)
@@ -164,12 +173,16 @@ impl Admission {
                     && slot.os == std::env::consts::OS
                     && slot.arch == std::env::consts::ARCH
                     && self.plan.steps.get(id).is_some_and(|steps| {
-                        steps
-                            .iter()
-                            .all(|step| slot.executable(&step.tool).is_some())
+                        steps.iter().all(|step| {
+                            slot.executable(&step.tool).is_some()
+                                && slot.has_traits(&step.requires_traits)
+                        })
                     })
             })
             .map(|(name, _)| name.as_str())
+    }
+    pub fn plan(&self) -> &Plan {
+        &self.plan
     }
 }
 
@@ -185,6 +198,9 @@ impl Slot {
                     && t.sha256.len() == 64
                     && t.sha256.bytes().all(|b| b.is_ascii_hexdigit())
             })
+    }
+    pub fn has_traits(&self, required: &[String]) -> bool {
+        required.iter().all(|t| self.traits.contains(t))
     }
     pub fn executable(&self, tool: &str) -> Option<&Path> {
         let t = self.tools.get(tool)?;

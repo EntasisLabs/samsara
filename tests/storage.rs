@@ -256,3 +256,19 @@ fn competing_publishers() {
     assert_eq!(root.open().read_result(&winners[0]).unwrap().len(), 64);
     assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
 }
+
+#[test]
+fn binary_artifacts_roundtrip_and_verify() {
+    let root = Root::new();
+    let store = root.open();
+    let payload = b"\x89PNG\r\n\x1a\nfake-binary-payload";
+    let r1 = store.put_artifact(ID, "sheet-png", payload).unwrap();
+    assert_eq!(r1.bytes, payload.len() as u64);
+    assert_eq!(store.read_artifact(&r1).unwrap(), payload);
+    // Idempotent write with same bytes succeeds; different bytes fails.
+    assert_eq!(store.put_artifact(ID, "sheet-png", payload).unwrap(), r1);
+    assert_eq!(
+        store.put_artifact(ID, "sheet-png", b"different").unwrap_err().kind(),
+        ErrorKind::AlreadyExists
+    );
+}

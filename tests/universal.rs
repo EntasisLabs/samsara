@@ -66,3 +66,68 @@ fn rejects_non_flat_or_invalid_workflows() {
     reject(&valid.replace("node_test", "unregistered"), "unregistered");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn asset_pipeline_typed_params_artifacts_and_traits() {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("asset-wf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".samsara")).unwrap();
+
+    // Copy rndr + asset_validate packages into a temp catalog.
+    let catalog = root.join("packages");
+    std::fs::create_dir(&catalog).unwrap();
+    std::fs::copy("packages/rndr.json", catalog.join("rndr.json")).unwrap();
+    std::fs::copy(
+        "packages/asset_validate.json",
+        catalog.join("asset_validate.json"),
+    )
+    .unwrap();
+    let sha = |p: &Path| {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(std::fs::read(p).unwrap()))
+    };
+    std::fs::write(
+        catalog.join("catalog.json"),
+        serde_json::to_vec(&json!({
+            "sdk": 1,
+            "packages": [
+                { "id": "rndr", "version": "1.0.0", "sha256": sha(&catalog.join("rndr.json")) },
+                { "id": "asset_validate", "version": "1.0.0", "sha256": sha(&catalog.join("asset_validate.json")) }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Valid asset pipeline compiles with GPU trait, declared artifacts, and visual review gate.
+    std::fs::copy("examples/asset-pipeline/pipeline.gr", root.join(".samsara/ci.gr")).unwrap();
+    let compiled = plan(&root, &catalog).unwrap();
+    assert_eq!(compiled.steps["render"][0].requires_traits, vec!["gpu"]);
+    assert_eq!(compiled.produces["render"], vec!["renders/sheet.png"]);
+    assert_eq!(compiled.reviews["visual_review"], "visual");
+    assert!(compiled.steps["visual_review"].is_empty());
+
+    // Traversal in relpath parameter is rejected.
+    let bad_path = std::fs::read_to_string("examples/asset-pipeline/pipeline.gr")
+        .unwrap()
+        .replace("scenes/hero.gr", "../etc/passwd.gr");
+    std::fs::write(root.join(".samsara/ci.gr"), bad_path).unwrap();
+    assert!(plan(&root, &catalog).is_err());
+
+    // Consuming an artifact not produced by any ancestor is rejected.
+    let bad_consume = r#"pipeline Bad {
+  job "a" { step rndr_check(file: "scenes/hero.gr") }
+  job "b" { needs "a" consumes "dist/missing.glb" review visual }
+}"#;
+    std::fs::write(root.join(".samsara/ci.gr"), bad_consume).unwrap();
+    assert!(
+        plan(&root, &catalog)
+            .err()
+            .expect("missing ancestor artifact accepted")
+            .to_string()
+            .contains("dist/missing.glb")
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}

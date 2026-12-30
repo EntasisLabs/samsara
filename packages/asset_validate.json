@@ -1,0 +1,33 @@
+{
+  "sdk": 1,
+  "id": "asset_validate",
+  "version": "1.0.0",
+  "operations": [
+    {
+      "name": "asset_validate",
+      "tool": "samsara_asset_validate",
+      "parameters": [
+        { "name": "manifest", "type": "relpath", "extensions": [".json"], "required": false },
+        { "name": "glb", "type": "relpath", "extensions": [".glb"], "required": false },
+        { "name": "image", "type": "relpath", "extensions": [".png"], "required": false },
+        { "name": "baseline", "type": "relpath", "extensions": [".png"], "required": false },
+        { "name": "max_triangles", "type": "int", "min": 1, "max": 10000000, "required": false },
+        { "name": "max_bytes", "type": "int", "min": 1, "max": 1073741824, "required": false },
+        { "name": "min_width", "type": "int", "min": 1, "max": 8192, "required": false },
+        { "name": "min_height", "type": "int", "min": 1, "max": 8192, "required": false },
+        { "name": "report", "type": "relpath", "extensions": [".json"], "required": false }
+      ],
+      "args": [
+        { "param": "manifest", "flag": "--manifest" },
+        { "param": "glb", "flag": "--glb" },
+        { "param": "image", "flag": "--image" },
+        { "param": "baseline", "flag": "--baseline" },
+        { "param": "max_triangles", "flag": "--max-triangles" },
+        { "param": "max_bytes", "flag": "--max-bytes" },
+        { "param": "min_width", "flag": "--min-width" },
+        { "param": "min_height", "flag": "--min-height" },
+        { "param": "report", "flag": "--report" }
+      ]
+    }
+  ]
+}

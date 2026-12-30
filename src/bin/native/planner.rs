@@ -36,12 +36,20 @@ pub struct PlannedJob {
     pub needs: Vec<String>,
     pub max_attempts: u32,
     pub steps: Vec<PlannedStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub produces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consumes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlannedStep {
     pub id: String,
     pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires_traits: Vec<String>,
 }
 
 fn step(task: &str, allowed: &[&str]) -> Result<PlannedStep> {
@@ -53,6 +61,7 @@ fn step(task: &str, allowed: &[&str]) -> Result<PlannedStep> {
             .iter()
             .map(|s| s.to_string())
             .collect(),
+        requires_traits: vec![],
     })
 }
 
@@ -143,6 +152,9 @@ pub fn compile_conditional_graph(profile: &str, text: &str) -> Result<(GraphPlan
                     .iter()
                     .map(|task| step(task, allowed))
                     .collect::<Result<_>>()?,
+                produces: vec![],
+                consumes: vec![],
+                review: None,
             }]
         }
         _ => bail!("unknown extension"),
@@ -237,6 +249,9 @@ fn lower_job(
         needs,
         max_attempts: attempts.unwrap_or(1),
         steps,
+        produces: vec![],
+        consumes: vec![],
+        review: None,
     })
 }
 
@@ -328,6 +343,7 @@ pub fn package_graph(
             steps.push(PlannedStep {
                 id,
                 argv: op.argv.clone(),
+                requires_traits: op.requires_traits.clone(),
             });
         }
         jobs.push(PlannedJob {
@@ -335,6 +351,9 @@ pub fn package_graph(
             needs: job.needs.clone(),
             max_attempts: job.max_attempts,
             steps,
+            produces: plan.produces.get(&job.id).cloned().unwrap_or_default(),
+            consumes: plan.consumes.get(&job.id).cloned().unwrap_or_default(),
+            review: plan.reviews.get(&job.id).cloned(),
         });
     }
     Ok((

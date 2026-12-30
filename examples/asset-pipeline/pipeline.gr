@@ -1,0 +1,51 @@
+pipeline asset_production {
+  job "check" {
+    step rndr_check(file: "scenes/hero.gr")
+  }
+
+  job "build" {
+    needs "check"
+    step rndr_build(file: "scenes/hero.gr", out: "dist")
+    produces "dist/hero.glb"
+    produces "dist/manifest.json"
+  }
+
+  job "render" {
+    needs "check"
+    step rndr_render(file: "scenes/hero.gr", out: "renders", width: 960, height: 640, sheet: "renders/sheet.png")
+    produces "renders/sheet.png"
+  }
+
+  job "validate" {
+    needs "build"
+    needs "render"
+    consumes "dist/hero.glb"
+    consumes "dist/manifest.json"
+    consumes "renders/sheet.png"
+    step asset_validate(
+      manifest: "dist/manifest.json",
+      glb: "dist/hero.glb",
+      image: "renders/sheet.png",
+      max_triangles: 50000,
+      max_bytes: 16777216,
+      min_width: 256,
+      min_height: 256,
+      report: "reports/validation.json"
+    )
+    produces "reports/validation.json"
+  }
+
+  job "visual_review" {
+    needs "validate"
+    consumes "renders/sheet.png"
+    consumes "reports/validation.json"
+    review visual
+  }
+
+  job "publish" {
+    needs "visual_review"
+    consumes "dist/hero.glb"
+    consumes "dist/manifest.json"
+    step asset_validate(manifest: "dist/manifest.json", glb: "dist/hero.glb")
+  }
+}

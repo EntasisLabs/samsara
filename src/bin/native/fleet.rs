@@ -213,6 +213,21 @@ fn serve(node: &str, mut output: impl Write + AsFd, local: bool) -> Result<()> {
     fs::create_dir(dir.join("tmp"))?;
     fs::create_dir(dir.join("src"))?;
     source::verify(&pin, Some(&dir.join("src")))?;
+    ensure!(
+        local || (job.produces.is_empty() && job.consumes.is_empty()),
+        "declared produces/consumes artifacts are not supported on remote SSH fleet agents"
+    );
+    if local && !job.consumes.is_empty() {
+        let handoff = env::current_dir()?.join(format!("handoff-{}", req.fence));
+        for rel_path in &job.consumes {
+            let from = handoff.join(rel_path);
+            let to = dir.join("src").join(rel_path);
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&from, &to)?;
+        }
+    }
     let mut rec = Record {
         attempt: Attempt {
             id: req.job,
@@ -223,6 +238,8 @@ fn serve(node: &str, mut output: impl Write + AsFd, local: bool) -> Result<()> {
         dir,
         state: "Running".into(),
         steps: vec![],
+        artifacts: vec![],
+        review: None,
     };
     let fingerprint = evidence::fingerprint(&graph, &pin);
     let mut seq = 0;
@@ -452,9 +469,19 @@ impl JobConsumer<Graph> for Fleet {
         if !self.2 {
             verify_unit(&self.0).map_err(|e| JobConsumeError::Fatal(e.to_string()))?;
         }
-        self.schedule(g, &c)
-            .await
-            .map_err(|e| JobConsumeError::Fatal(format!("{e:#}")))
+        match self.schedule(g, &c).await {
+            Ok(RunOutcome::Complete(out)) => Ok(out),
+            Ok(RunOutcome::AwaitingReview) => Err(JobConsumeError::Retry {
+                after: Some(Duration::ZERO),
+                message: "awaiting review".into(),
+            }),
+            Ok(RunOutcome::UnsupportedTransport) => Err(JobConsumeError::Retry {
+                after: Some(Duration::from_secs(1)),
+                message:
+                    "declared produces/consumes artifacts require graph-work or graph-local".into(),
+            }),
+            Err(e) => Err(JobConsumeError::Fatal(format!("{e:#}"))),
+        }
     }
 }
 
@@ -518,7 +545,7 @@ fn finish_step(
     )
 }
 impl Fleet {
-    async fn schedule(&self, g: Graph, c: &JobContext) -> Result<String> {
+    async fn schedule(&self, g: Graph, c: &JobContext) -> Result<RunOutcome> {
         c.heartbeat().await?;
         let reg = registry()?;
         let pin = reg.pin(&g.repo, &g.commit)?;
@@ -528,6 +555,14 @@ impl Fleet {
             !self.2 || g.inventory.is_some(),
             "local transport requires package approval"
         );
+        if !self.2
+            && plan
+                .jobs
+                .iter()
+                .any(|j| !j.produces.is_empty() || !j.consumes.is_empty())
+        {
+            return Ok(RunOutcome::UnsupportedTransport);
+        }
         let slots = inventory(&g)?;
         let mut eligible = std::collections::BTreeMap::new();
         for job in &plan.jobs {
@@ -549,7 +584,11 @@ impl Fleet {
             .await?
             .context("missing graph")?;
         let mut p = resume(job.progress_json.as_deref())?;
+        let history_start = p.history.len();
         p.retire("Interrupted", Outcome::Failed);
+        if settle_pending_reviews(&c.job_id, &dag, &mut p)? {
+            c.progress(&p).await?;
+        }
         let mut active = Vec::<Session>::new();
         let mut nodes = self.1.clone();
         nodes.rotate_left(p.history.len() % self.1.len());
@@ -591,13 +630,53 @@ impl Fleet {
                         }
                     }
                 };
-                settle(&mut p, &dag, i, reason)?;
+                let finished_fence = active[k].fence.clone();
+                let spec = plan
+                    .jobs
+                    .iter()
+                    .find(|j| j.id == p.history[i].attempt.id)
+                    .context("unknown job")?;
+                let mut reason = reason;
+                let mut paused_review = false;
+                if reason == "Succeeded" && self.2 && !spec.produces.is_empty() {
+                    let slot_src = env::current_dir()?
+                        .join(format!("slot-{finished_fence}"))
+                        .join("src");
+                    if publisher
+                        .publish_artifacts_from(&mut p.history[i], spec, &slot_src)
+                        .is_err()
+                    {
+                        reason = "Failed";
+                    }
+                }
+                if reason == "Succeeded"
+                    && let Some(mode) = &spec.review
+                {
+                    let r = &mut p.history[i];
+                    r.state = "AwaitingReview".into();
+                    r.review = Some(ReviewDecision {
+                        mode: mode.clone(),
+                        status: "pending".into(),
+                        reviewer: None,
+                        note: None,
+                    });
+                    p.snapshot = dag
+                        .pause_for_review(&p.snapshot, &r.attempt)
+                        .map_err(anyhow::Error::msg)?;
+                    paused_review = true;
+                }
+                if !paused_review {
+                    settle(&mut p, &dag, i, reason)?;
+                }
                 c.progress(&p).await?;
                 drop(active.swap_remove(k));
             }
-            // Quarantine disconnected slots even if another attempt is still busy.
+            if settle_pending_reviews(&c.job_id, &dag, &mut p)? {
+                c.progress(&p).await?;
+            }
+            // Quarantine slots that disconnected during this coordinator attempt.
             nodes.retain(|n| {
-                !p.history.iter().any(|r| {
+                !p.history[history_start..].iter().any(|r| {
                     r.native_attempt == c.attempt && r.worker == *n && r.state == "Disconnected"
                 })
             });
@@ -624,9 +703,18 @@ impl Fleet {
             p.snapshot = d.next;
             p.skipped = d.skipped;
             if d.complete {
+                publisher.mark_complete();
                 c.progress(&p).await?;
                 ensure!(outcome == Some(Outcome::Succeeded), "graph failed");
-                return Ok(serde_json::to_string(&p)?);
+                return Ok(RunOutcome::Complete(serde_json::to_string(&p)?));
+            }
+            if active.is_empty() && d.ready.is_empty() && !d.awaiting_review.is_empty() {
+                if settle_pending_reviews(&c.job_id, &dag, &mut p)? {
+                    c.progress(&p).await?;
+                    continue;
+                }
+                c.progress(&p).await?;
+                return Ok(RunOutcome::AwaitingReview);
             }
             ensure!(!nodes.is_empty(), "all fleet slots disconnected");
             ensure!(
@@ -647,15 +735,48 @@ impl Fleet {
                     native_attempt: c.attempt,
                     state: "Running".into(),
                     steps: vec![],
+                    artifacts: vec![],
+                    review: None,
                 });
             }
             if first < p.history.len() {
                 c.progress(&p).await?;
             }
             for i in first..p.history.len() {
+                let attempt = p.history[i].attempt.clone();
+                let spec = plan
+                    .jobs
+                    .iter()
+                    .find(|j| j.id == attempt.id)
+                    .context("unknown job")?;
+                if spec.steps.is_empty()
+                    && let Some(mode) = &spec.review
+                {
+                    let consumed_refs =
+                        evidence::Publisher::collect_consumed_refs(&plan, &p, spec)?;
+                    let r = &mut p.history[i];
+                    r.artifacts = consumed_refs;
+                    r.state = "AwaitingReview".into();
+                    r.review = Some(ReviewDecision {
+                        mode: mode.clone(),
+                        status: "pending".into(),
+                        reviewer: None,
+                        note: None,
+                    });
+                    p.snapshot = dag
+                        .pause_for_review(&p.snapshot, &attempt)
+                        .map_err(anyhow::Error::msg)?;
+                    c.progress(&p).await?;
+                    continue;
+                }
                 let r = &p.history[i];
                 fs::create_dir(&r.dir)?;
                 let fence = digest((&c.job_id, c.attempt, &self.0, &r.worker, &r.attempt, &hash))?;
+                if self.2 && !spec.consumes.is_empty() {
+                    let handoff = env::current_dir()?.join(format!("handoff-{fence}"));
+                    fs::create_dir_all(&handoff)?;
+                    publisher.stage_consumed(&plan, &p, spec, &handoff)?;
+                }
                 let req = Offer {
                     version: 1,
                     node: r.worker.clone(),
